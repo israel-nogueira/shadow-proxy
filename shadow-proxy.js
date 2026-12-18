@@ -1131,7 +1131,31 @@ var shadowProxy = (function () {
 
         _modelRegistryAdd(key, el);
 
-        function _onInput() { _setDeep(parts, _readModelValue(el)); }
+
+        // Guarda de autofill: campo textual só aceita mudança quando está em foco.
+        var _TEXTUAL_TYPES = ['text', 'search', 'email', 'password', 'tel', 'url', 'number', 'textarea'];
+
+        function _isUserEdit(el, ev) {
+            if (!ev || !ev.type) return true;
+            var tag = el.tagName, tipo;
+            if (tag === 'TEXTAREA') tipo = 'textarea';
+            else if (tag === 'INPUT') tipo = (el.getAttribute('type') || 'text').toLowerCase();
+            else return true;
+            if (_TEXTUAL_TYPES.indexOf(tipo) === -1) return true;
+            const ae = document.activeElement;
+            return ae === el || (!!ae && el.contains(ae));
+        }
+
+        function _onInput(ev) {
+            const v = el.type === 'checkbox' ? el.checked : el.value;
+            if (!_isUserEdit(el, ev)) {
+                const eff = _sGet(el, 'modelEffect');
+                if (eff) eff.run();
+                return;
+            }
+            _setDeep(parts, v);
+        }
+
 
         _sSet(el, 'modelHandler', _onInput);
         el.addEventListener('input', _onInput);
