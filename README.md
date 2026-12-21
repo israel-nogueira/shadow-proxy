@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-    <img src="https://img.shields.io/badge/version-2.9.0-7c3aed?style=flat-square" />
+    <img src="https://img.shields.io/badge/version-2.9.1-7c3aed?style=flat-square" />
     <a href="https://www.npmjs.com/package/shadow-proxy"><img src="https://img.shields.io/npm/v/shadow-proxy?style=flat-square" /></a>
     <img src="https://img.shields.io/badge/zero%20dependencies-✓-22c55e?style=flat-square" />
     <img src="https://img.shields.io/badge/no%20build%20tools-✓-06b6d4?style=flat-square" />
@@ -18,7 +18,7 @@
 Sem build. Sem framework pra aprender. Um `<script>`, dois atributos, pronto:
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@no-reflow/shadow-proxy.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@v2.9.1/shadow-proxy.min.js"></script>
 
 <div x-data="app">
     <p>Cliques: <b x-bind="n"></b></p>
@@ -197,7 +197,7 @@ npm install shadow-proxy
 
 **Via CDN — copie e cole, pronto:**
 ```html
-<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@no-reflow/shadow-proxy.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@v2.9.1/shadow-proxy.min.js"></script>
 ```
 
 **Via arquivo local:**
@@ -258,7 +258,7 @@ shadowProxy.on('key.prop', (novo, velho) => {}); // observa qualquer mudança
 
 shadowProxy.bindEvents(el); // re-registra x-on após injetar HTML dinâmico
 
-shadowProxy.version; // '2.9.0' — string de versão da instância carregada
+shadowProxy.version; // '2.9.1' — string de versão da instância carregada
 
 shadowProxy.onError = function(err) { console.error(err); }; // captura erros
 ```

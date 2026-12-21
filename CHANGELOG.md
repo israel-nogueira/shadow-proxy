@@ -4,9 +4,11 @@ All notable changes to shadow-proxy are documented here.
 
 ---
 
-## [Unreleased]
+## [2.9.1]
 
 ### 🐛 Corrigido
+- **`destroy()` não removia `x-on`/`x-model` do próprio container `x-data`/`proxy-target`.**
+- **`require('shadow-proxy')` retornava `{}`.** Adicionado export CommonJS.
 - **`x-on` com prop nunca inicializada falhava em silêncio.** A expressão ia para `pendingBinds` sem instalar listener e sem nenhum erro — o clique morria sem deixar rastro e typo de prop nunca aparecia. Agora o listener é instalado na hora (só expressão bloqueada continua recusada no bind): clicar sem a prop reporta `x-on-unsafe` via `onError` com o nome da prop na mensagem (`"out" não existe no scope`), e quando a prop aparece o mesmo handler funciona sem rebind, porque todas as leituras são vivas. Completa a promessa da 2.9.0; nada muda para quem já inicializa o estado.
 
 - **`Object.assign($root, {innerHTML})` injetava HTML.** O guarda de chamadas só inspecionava métodos chamados *no* Node — `Object.assign` (chamado no `Object`, com o Node de argumento) copiava chaves arbitrárias para o elemento, contornando o bloqueio de `innerHTML`. Agora `Object.assign` com alvo Node lança `SecurityError`; com alvo comum continua funcionando. O bloqueio vive na própria função entregue (Proxy sobre `Object`), então contornos pelo valor — `reduce(Object.assign, …)`, `tmp.f = Object.assign`, `fn = Object.assign` — recebem o `assign` embrulhado e também lançam. `Object.create` com proto Node bloqueado pelo mesmo mecanismo. `Element.setHTMLUnsafe` (API moderna de injeção de HTML) entrou na blocklist de Nodes.

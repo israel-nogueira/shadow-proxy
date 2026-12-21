@@ -1,5 +1,5 @@
 /*!
- * shadow-proxy v2.9.0
+ * shadow-proxy v2.9.1
  * Reactive DOM binding via Recursive Proxy
  * https://github.com/israel-nogueira/shadow-proxy
  *
@@ -1962,6 +1962,7 @@ var shadowProxy = (function () {
             }
 
             Promise.resolve().then(function () {
+                if (!(key in _store)) return;   // destroy() no mesmo tick
                 _bindEvents(target, scope, key);
 
                 if (_pendingBinds.has(key)) {
@@ -2154,13 +2155,8 @@ var shadowProxy = (function () {
             }
             target.dispatchEvent(new CustomEvent('before-destroy', { bubbles: false }));
 
-            Array.from(target.children).forEach(_destroyNode);
-
-            const targetEffect = _sGet(target, 'effect');
-            if (targetEffect) {
-                targetEffect.kill();
-                _sDelete(target, 'effect');
-            }
+            // Inclui o próprio container: x-on / x-model nele também são removidos
+            _destroyNode(target);
             _sDelete(target, 'keys');
 
             if (typeof data.$afterDestroy === 'function') {
@@ -2187,7 +2183,7 @@ var shadowProxy = (function () {
     return {
 
         name: 'shadow-proxy',
-        version: '2.9.0',
+        version: '2.9.1',
 
         /** Proxy raiz dos stores: shadowProxy.template.<key>.<prop> = valor */
         template: {},
@@ -2314,3 +2310,6 @@ var shadowProxy = (function () {
     };
 
 })();
+
+// CommonJS (require) e, por interop, import em bundlers/Node
+if (typeof module === 'object' && module.exports) module.exports = shadowProxy;

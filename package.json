@@ -1,6 +1,6 @@
 {
   "name": "shadow-proxy",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "description": "Reactive DOM binding via Recursive Proxy — zero dependencies, CSP-safe, no eval/new Function",
   "main": "shadow-proxy.js",
   "types": "shadow-proxy.d.ts",
