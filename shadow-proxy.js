@@ -1,5 +1,5 @@
 /*!
- * shadow-proxy v2.8.0
+ * shadow-proxy v2.9.0
  * Reactive DOM binding via Recursive Proxy
  * https://github.com/israel-nogueira/shadow-proxy
  *
@@ -22,31 +22,24 @@
  * Lifecycle: $beforeRender / $afterRender / $beforeDestroy / $afterDestroy (+ DOM events)
  * Watchers : shadowProxy.on('key.prop', (newVal, oldVal) => {})
  *
- * v2.8.0 — Fixes:
- *   - Só Array/objeto literal viram proxy (Date, Map, Set, Blob... intactos)
- *   - x-for: lista vazia destrói nós (effects/listeners); scope do loop herda o store (prototype);
- *     precedência do loop sobre o store no x-on; x-model dentro do loop; filhos x-static;
- *     SVG; itens inalterados não re-renderizam nem re-bindam
- *   - Blocklist separada: identificadores livres x propriedades (item.parent / location / history / open... liberados)
- *   - Sandbox: bloqueia Window/Document em qualquer leitura, innerHTML/ownerDocument/on* em Nodes,
- *     escrita nos globais seguros, setAttribute de on* /src / href em Nodes
- * - Parser: ?. , typeof, **, 1e3, identificadores unicode
-        * - set trap faz unwrap de proxies(sort / reverse / splice sem proxy dentro do raw)
- * - Atributos: "{" preservado quando não é expressão(pattern = "\d{3}", JSON); boolean attrs; value / checked sync;
- * srcdoc bloqueado
-    * - x - model: path bloqueado(prototype pollution), number / range, select multiple, sem duplo bind
-        * - Effects com flag dead; watchers: unsubscribe seguro, template.key = { ...} notifica
-            * - Guard de loop em _scheduleApply; hooks($before...) não disparam render; ordem do $beforeRender
-                * - Objetos frozen / sealed; _store / _proxies / _watchers sem prototype; x - data aninhado isolado; x - cloak
-                     
+ * Histórico de versões: CHANGELOG.md
  */
 
 var shadowProxy = (function () {
 
     'use strict';
 
+    // Segundo <script> da mesma lib no documento: reutiliza a instância
+    // existente em vez de criar um segundo estado singleton (que colidiria
+    // nos mesmos elementos [x-data] com binds e effects duplicados).
+    if (typeof window !== 'undefined' && window.shadowProxy && window.shadowProxy.name === 'shadow-proxy') {
+        return window.shadowProxy;
+    }
+
     const _store = Object.create(null);
     const _proxies = Object.create(null);
+    // true após o 1º initProxy adotar escritas pré-init (uma vez, sem volta)
+    let _templateAdopted = false;
 
     const _PROXY_SYM = Symbol('shadowProxy');
     const _SCOPE_VARS = Symbol('shadowProxyScopeVars');
@@ -123,13 +116,42 @@ var shadowProxy = (function () {
     // ─── Watchers ─────────────────────────────────────────────────────────────
     const _watchers = Object.create(null);
     const _modelRegistry = new Map();
+    // Binds pendentes (x-on cuja prop ainda não existe): Map<key, Map<Element, entry>>.
+    // DEDUPADO POR ELEMENTO — sem isso, um botão com 2 x-on attrs que nunca binda
+    // dobra as entradas a cada apply (2^22 = 4M após ~22 applies). Ver t_v290_storm.
     const _pendingBinds = new Map();
+
+    function _pendingAdd(key, el, scope) {
+        let m = _pendingBinds.get(key);
+        if (!m) { m = new Map(); _pendingBinds.set(key, m); }
+        const prev = m.get(el);
+        if (prev) prev.scope = scope;   // mesma entrada, scope mais fresco
+        else m.set(el, { scope: scope, key: key });
+        return m.size;
+    }
 
     function _modelRegistryAdd(key, el) {
         if (!_modelRegistry.has(key)) _modelRegistry.set(key, new Set());
         _modelRegistry.get(key).add(el);
     }
     function _modelRegistryRemove(key) { _modelRegistry.delete(key); }
+
+    // Deep clone sem structuredClone (browsers antigos ou valores que ele
+    // rejeita, como funções): recursivo com proteção contra ciclo. Date e
+    // RegExp são clonados; funções e instâncias de classe passam por
+    // referência — o essencial é que objetos/arrays aninhados sejam copiados.
+    function _deepClone(value, seen) {
+        if (value === null || typeof value !== 'object') return value;
+        seen = seen || new WeakMap();
+        if (seen.has(value)) return seen.get(value);
+        if (value instanceof Date) return new Date(value.getTime());
+        if (value instanceof RegExp) return new RegExp(value.source, value.flags);
+        if (!_isProxyable(value)) return value;
+        const out = Array.isArray(value) ? [] : {};
+        seen.set(value, out);
+        Object.keys(value).forEach(function (k) { out[k] = _deepClone(value[k], seen); });
+        return out;
+    }
 
     function _snapshotAncestors(path) {
         const snapshots = new Map();
@@ -141,10 +163,12 @@ var shadowProxy = (function () {
                 const val = _getDeep(ancestorPath.split('.'));
                 let snapshot;
                 if (val && typeof val === 'object') {
-                    try {
-                        snapshot = structuredClone(val);
-                    } catch (e) {
-                        try { snapshot = Object.assign(Array.isArray(val) ? [] : {}, val); }
+                    if (typeof structuredClone === 'function') {
+                        try { snapshot = structuredClone(val); }
+                        catch (e) { snapshot = undefined; }
+                    }
+                    if (snapshot === undefined) {
+                        try { snapshot = _deepClone(val); }
                         catch (e2) { snapshot = val; }
                     }
                 } else {
@@ -263,106 +287,116 @@ var shadowProxy = (function () {
         return effect;
     }
 
-    // ─── Flush de effects (microtask) ────────────────────────────────────────
+    // ─── Pump único de flush (microtask) ───────────────────────────────────────
+    // Effects granulares e applies (_applyTarget) drenam na MESMA microtask, em
+    // ordem determinística — antes eram duas filas independentes que podiam
+    // intercalar arbitrariamente entre ticks. Ordem (a mesma do 2.8.x no caso comum):
+    //   1) applies ($beforeRender + cascade opcional)
+    //   2) generations de effects (updates granulares no DOM)
+    //   3) bindings/pendingBinds/x-cloak/$afterRender (inner .then do apply)
+    //   4) sync de x-models das keys tocadas
     const _FLUSH_MAX_GENERATIONS = 10;
     const _pendingEffects = new Set();
-    let _flushQueued = false;
-    let _flushDepth = 0;
-
-    function _scheduleFlush() {
-        if (_flushQueued) return;
-        _flushQueued = true;
-        Promise.resolve().then(function () {
-            _flushQueued = false;
-            _flushDepth = 0;
-
-            while (_pendingEffects.size > 0) {
-                if (_flushDepth >= _FLUSH_MAX_GENERATIONS) {
-                    _reportError(ERROR_TYPES.RENDER_ERROR,
-                        'Loop de reatividade detectado: ' + _FLUSH_MAX_GENERATIONS + ' gerações de effects sem estabilizar. Verifique mutations dentro de renders.',
-                        { pendingCount: _pendingEffects.size }
-                    );
-                    _pendingEffects.forEach(function (e) { e.scheduled = false; });
-                    _pendingEffects.clear();
-                    break;
-                }
-
-                _flushDepth++;
-                const batch = [..._pendingEffects];
-                _pendingEffects.clear();
-
-                const keysToSync = new Set();
-                batch.forEach(function (e) {
-                    e.scheduled = false;
-                    if (e.dead) return;
-                    try {
-                        e.run();
-                    } catch (err) {
-                        _reportError(ERROR_TYPES.RENDER_ERROR, 'Effect threw durante o flush', {
-                            message: err && err.message,
-                            component: e.key,
-                        });
-                    }
-                    if (e.key) keysToSync.add(e.key);
-                });
-
-                keysToSync.forEach(_syncModelsForKey);
-            }
-
-            _flushDepth = 0;
-        });
-    }
-
-    // ─── Batching para _applyTarget ──────────────────────────────────────────
     const _pendingKeys = new Set();
     const _pendingKeysNeedRender = new Set();
-    let _applyQueued = false;
+    let _pumpQueued = false;
+    let _pumpRunning = false;   // true durante o pump E os hooks pós-pump ($afterRender)
+    let _pumpQueuedInternal = false;   // o pump na fila foi pedido por trabalho interno?
+    // _applyChain = profundidade da CASCATA atual (pumps reagendados por trabalho
+    // interno: effects, $beforeRender, $afterRender). Pump pedido só por código
+    // externo zera a contagem — sequenciais legítimos nunca disparam.
     let _applyChain = 0;
     let _applyBlocked = false;
     const _APPLY_MAX_CHAIN = 100;
+
+    function _schedulePump() {
+        if (_pumpQueued) {
+            if (_pumpRunning) _pumpQueuedInternal = true;
+            return;
+        }
+        // Trava atuada: cascata interna não agenda (o loop morre aqui).
+        // Pump externo futuro recupera o sistema (reset no _pump) — e drena o
+        // pendente, curando o DOM, mas reativa um loop defeituoso por +100
+        // ciclos (efeitos documentados no CHANGELOG).
+        if (_pumpRunning && _applyBlocked) return;
+        _pumpQueued = true;
+        _pumpQueuedInternal = _pumpRunning;
+        if (_pumpRunning && ++_applyChain > _APPLY_MAX_CHAIN && !_applyBlocked) {
+            _applyBlocked = true;
+            _reportError(ERROR_TYPES.RENDER_ERROR,
+                'Loop de render detectado: ' + _APPLY_MAX_CHAIN + ' ciclos em cascata sem estabilizar. Verifique mutations em $afterRender/$beforeRender/watchers.',
+                { pendingKeys: _pendingKeys.size, pendingEffects: _pendingEffects.size });
+        }
+        Promise.resolve().then(_pump);
+    }
+
+    function _scheduleFlush() { _schedulePump(); }
+
+    function _pump() {
+        _pumpQueued = false;
+        // Pump pedido só por fora = trabalho novo, não cascata: zera a contagem.
+        if (!_pumpQueuedInternal) { _applyChain = 0; _applyBlocked = false; }
+        _pumpQueuedInternal = false;
+        _pumpRunning = true;
+
+        const keys = [..._pendingKeys];
+        const needRender = new Set(_pendingKeysNeedRender);
+        _pendingKeys.clear();
+        _pendingKeysNeedRender.clear();
+        keys.forEach(function (k) {
+            try {
+                _applyTarget(k, needRender.has(k));
+            } catch (err) {
+                _reportError(ERROR_TYPES.RENDER_ERROR, '_applyTarget threw', {
+                    message: err && err.message,
+                    component: k,
+                });
+            }
+        });
+
+        let flushDepth = 0;
+        const keysToSync = new Set(keys);
+        while (_pendingEffects.size > 0) {
+            if (flushDepth >= _FLUSH_MAX_GENERATIONS) {
+                _reportError(ERROR_TYPES.RENDER_ERROR,
+                    'Loop de reatividade detectado: ' + _FLUSH_MAX_GENERATIONS + ' gerações de effects sem estabilizar. Verifique mutations dentro de renders.',
+                    { pendingCount: _pendingEffects.size }
+                );
+                _pendingEffects.forEach(function (e) { e.scheduled = false; });
+                _pendingEffects.clear();
+                break;
+            }
+
+            flushDepth++;
+            const batch = [..._pendingEffects];
+            _pendingEffects.clear();
+
+            batch.forEach(function (e) {
+                e.scheduled = false;
+                if (e.dead) return;
+                try {
+                    e.run();
+                } catch (err) {
+                    _reportError(ERROR_TYPES.RENDER_ERROR, 'Effect threw durante o flush', {
+                        message: err && err.message,
+                        component: e.key,
+                    });
+                }
+                if (e.key) keysToSync.add(e.key);
+            });
+        }
+
+        keysToSync.forEach(_syncModelsForKey);
+
+        _pumpRunning = false;
+    }
 
     function _scheduleApply(key, needsRender) {
         if (needsRender === undefined) needsRender = true;
         if (_forErrDeps[key]) _trigger(_forErrDeps[key], 'v');
         _pendingKeys.add(key);
         if (needsRender) _pendingKeysNeedRender.add(key);
-        if (_applyQueued) return;
-        _applyQueued = true;
-        Promise.resolve().then(function () {
-            _applyQueued = false;
-
-            // Guard: hooks ($afterRender etc.) que mutam o store em cadeia infinita
-            if (++_applyChain === 1) {
-                setTimeout(function () { _applyChain = 0; _applyBlocked = false; }, 0);
-            }
-            if (_applyChain > _APPLY_MAX_CHAIN) {
-                if (!_applyBlocked) {
-                    _applyBlocked = true;
-                    _reportError(ERROR_TYPES.RENDER_ERROR,
-                        'Loop de render detectado: ' + _APPLY_MAX_CHAIN + ' ciclos seguidos. Verifique mutations em $afterRender/$beforeRender/watchers.',
-                        { pendingCount: _pendingKeys.size });
-                }
-                _pendingKeys.clear();
-                _pendingKeysNeedRender.clear();
-                return;
-            }
-
-            const keys = [..._pendingKeys];
-            const needRender = new Set(_pendingKeysNeedRender);
-            _pendingKeys.clear();
-            _pendingKeysNeedRender.clear();
-            keys.forEach(function (k) {
-                try {
-                    _applyTarget(k, needRender.has(k));
-                } catch (err) {
-                    _reportError(ERROR_TYPES.RENDER_ERROR, '_applyTarget threw', {
-                        message: err && err.message,
-                        component: k,
-                    });
-                }
-            });
-            keys.forEach(_syncModelsForKey);
-        });
+        _schedulePump();
     }
 
     // ─── Segurança — parser AST mínimo ───────────────────────────────────────
@@ -380,6 +414,7 @@ var shadowProxy = (function () {
         'caller', 'callee', 'arguments', 'call', 'apply', 'bind',
         'getPrototypeOf', 'setPrototypeOf', 'getOwnPropertyDescriptor',
         'getOwnPropertyDescriptors', 'defineProperty', 'defineProperties',
+        'getOwnPropertyNames', 'getOwnPropertySymbols',
     ]);
 
     // Identificadores LIVRES bloqueados (globais perigosos). Nomes ambíguos
@@ -399,7 +434,8 @@ var shadowProxy = (function () {
     // Propriedades de Node bloqueadas (vazam Document/Window ou injetam HTML)
     const _NODE_BLOCKED = new Set([
         'ownerDocument', 'defaultView', 'contentWindow', 'contentDocument',
-        'innerHTML', 'outerHTML', 'insertAdjacentHTML', 'srcdoc', 'cookie'
+        'innerHTML', 'outerHTML', 'insertAdjacentHTML', 'setHTMLUnsafe', 'srcdoc', 'cookie',
+        'attributes', 'getAttributeNode', 'getAttributeNodeNS', 'setAttributeNode', 'setAttributeNodeNS'
     ]);
 
     const _TWO_CHAR_OPS = ['++', '--', '+=', '-=', '*=', '/=', '%=',
@@ -754,9 +790,27 @@ var shadowProxy = (function () {
         return ast;
     }
 
+    // Object.assign / Object.create entregues às expressões são embrulhados: o
+    // bloqueio precisa estar NA FUNÇÃO (não no nome do call-site), senão
+    // reduce(fn), tmp.f = fn ou fn = fn contornam pelo valor.
+    function _guardedAssign(target) {
+        if (_isNode(target)) throw new _SecurityError('Object.assign com alvo Node bloqueado');
+        return Object.assign.apply(null, arguments);
+    }
+    function _guardedCreate(proto) {
+        if (_isNode(proto)) throw new _SecurityError('Object.create com proto Node bloqueado');
+        return Object.create.apply(null, arguments);
+    }
+    const _safeObject = new Proxy(Object, {
+        get: function (t, p) {
+            if (p === 'assign') return _guardedAssign;
+            if (p === 'create') return _guardedCreate;
+            return t[p];
+        }
+    });
     const _INTERP_SAFE_GLOBALS = {
         Math: Math, JSON: JSON, Date: Date, Number: Number, String: String,
-        Boolean: Boolean, Array: Array, Object: Object,
+        Boolean: Boolean, Array: Array, Object: _safeObject,
         parseInt: parseInt, parseFloat: parseFloat, isNaN: isNaN, isFinite: isFinite,
     };
     const _SAFE_OBJS = Object.keys(_INTERP_SAFE_GLOBALS).map(function (k) { return _INTERP_SAFE_GLOBALS[k]; });
@@ -836,7 +890,10 @@ var shadowProxy = (function () {
                     const a = node.argument;
                     if (a.type === 'Identifier' &&
                         !Object.prototype.hasOwnProperty.call(_INTERP_SAFE_GLOBALS, a.name) &&
-                        !(a.name in this.scope)) return 'undefined';
+                        !(a.name in this.scope)) {
+                        void this.scope[a.name];   // rastreia a dep: re-render quando a prop aparecer
+                        return 'undefined';
+                    }
                     return typeof this.evalNode(a);
                 }
                 const v = this.evalNode(node.argument);
@@ -894,6 +951,10 @@ var shadowProxy = (function () {
                         case '%=': value = current % value; break;
                     }
                 }
+                if (!lv.isIdentifier && lv.obj != null && _isNode(lv.obj) &&
+                    /^(href|src|action|formaction|data|poster|ping)$/i.test(String(lv.key)) && _isUnsafeUrl(value)) {
+                    throw new _SecurityError('URL insegura bloqueada: "' + String(lv.key) + '"');
+                }
                 if (lv.isIdentifier) this.scope[lv.key] = value; else lv.obj[lv.key] = value;
                 return value;
             }
@@ -914,6 +975,11 @@ var shadowProxy = (function () {
     _Interpreter.prototype._resolveLValue = function (node) {
         if (node.type === 'Identifier') {
             _assertSafeId(node.name);
+            // x-on (strict) nunca cria props: alvo desconhecido é erro (typo ou
+            // prop deletada após o bind), reportado via onError, não escrita fantasma.
+            if (!this.lenient && !(node.name in this.scope)) {
+                throw new ReferenceError('"' + node.name + '" não existe no scope');
+            }
             return { key: node.name, isIdentifier: true };
         }
         const r = this._resolveMember(node);
@@ -925,6 +991,8 @@ var shadowProxy = (function () {
     };
 
     // Heurística de bind (bind agora x aguardar prop existir) — NÃO é a fronteira de segurança.
+    // Identificadores desconhecidos (inclusive alvos de atribuição) ficam pendentes
+    // até a prop existir no store; x-on nunca cria props novas implicitamente.
     function _validateTokens(tokens, scopeKeys) {
         if (!tokens) return false;
         let braceDepth = 0;
@@ -944,7 +1012,6 @@ var shadowProxy = (function () {
 
             const next = tokens[i + 1];
             if (braceDepth > 0 && next && next.type === 'punc' && next.value === ':') continue;
-            if (next && next.type === 'punc' && next.value === '=') continue;
             if (_SAFE_GLOBALS.has(tok.value)) continue;
             if (scopeKeys.has(tok.value)) continue;
 
@@ -1147,7 +1214,7 @@ var shadowProxy = (function () {
         }
 
         function _onInput(ev) {
-            const v = el.type === 'checkbox' ? el.checked : el.value;
+            const v = _readModelValue(el);
             if (!_isUserEdit(el, ev)) {
                 const eff = _sGet(el, 'modelEffect');
                 if (eff) eff.run();
@@ -1166,7 +1233,10 @@ var shadowProxy = (function () {
         const _root = (root && root.nodeType === Node.ELEMENT_NODE) ? root : document;
         _root.querySelectorAll('[x-model]').forEach(function (el) {
             if (_sGet(el, 'model') || _sGet(el, 'loopModel')) return;
-            if (el.closest('[x-for]')) return;   // dentro de x-for → _bindModelsInLoop
+            // Só pula quando está DENTRO de um x-for (ancestral) — x-model no
+            // próprio container do x-for binda normalmente como model do store.
+            const inLoop = el.parentElement ? el.parentElement.closest('[x-for]') : null;
+            if (inLoop) return;   // dentro de x-for → _bindModelsInLoop
             _bindStoreModel(el);
         });
     }
@@ -1250,7 +1320,8 @@ var shadowProxy = (function () {
     }
 
     function _bindEvents(root, scope, key) {
-        if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+        if (!root || root.nodeType !== Node.ELEMENT_NODE) return false;
+        let stillPending = false;
         const els = [root].concat(Array.from(root.querySelectorAll('*')));
 
         els.forEach(function (el) {
@@ -1280,11 +1351,12 @@ var shadowProxy = (function () {
                             element: _elementId(el),
                             attr: attr.name,
                         });
-                    } else if (key) {
-                        if (!_pendingBinds.has(key)) _pendingBinds.set(key, new Set());
-                        _pendingBinds.get(key).add({ el: el, scope: scope, key: key });
+                        return;
                     }
-                    return;
+                    // Identificador desconhecido mas expressão limpa: binda mesmo
+                    // assim. Click sem a prop reporta ReferenceError via onError
+                    // (nunca silêncio); quando a prop aparecer, o handler já
+                    // funciona, porque todas as leituras são vivas.
                 }
 
                 _sSet(el, scopeKey, scope);
@@ -1322,24 +1394,6 @@ var shadowProxy = (function () {
                             });
                         });
 
-                        // Alvos de atribuição NOVA (ex: "out = ...")
-                        const exprTokens = _tokenize(expr);
-                        if (exprTokens) {
-                            exprTokens.forEach(function (tok, i) {
-                                if (tok.type !== 'id' || tok.value in $s) return;
-                                const prevTok = exprTokens[i - 1];
-                                if (prevTok && ((prevTok.type === 'punc' && prevTok.value === '.') || (prevTok.type === 'op' && prevTok.value === '?.'))) return;
-                                const nextTok = exprTokens[i + 1];
-                                if (!(nextTok && nextTok.type === 'punc' && nextTok.value === '=')) return;
-                                const propName = tok.value;
-                                Object.defineProperty($s, propName, {
-                                    configurable: true, enumerable: true,
-                                    get() { return liveProxy[propName]; },
-                                    set(val) { liveProxy[propName] = val; }
-                                });
-                            });
-                        }
-
                         if (!('event' in $s)) $s.event = e;
 
                         new _Interpreter($s, false).run(_getAST(expr));
@@ -1356,6 +1410,7 @@ var shadowProxy = (function () {
                 el.addEventListener(event, handler);
             });
         });
+        return stillPending;
     }
 
     // ─── Render com tracking ──────────────────────────────────────────────────
@@ -1392,8 +1447,20 @@ var shadowProxy = (function () {
 
         if (xIf != null) {
             const show = _isTruthy(xIf, scope, ck);
-            node.style.display = show ? '' : 'none';
-            if (!show) return;
+            if (!show) {
+                if (!_sGet(node, 'xifHidden')) {
+                    _sSet(node, 'xifDisplay', node.style.display);
+                    _sSet(node, 'xifHidden', true);
+                }
+                node.style.display = 'none';
+                return;
+            }
+            // Só restaura se o próprio x-if ocultou: primeiro render visível
+            // não toca no display (preserva flex/grid inline).
+            if (_sGet(node, 'xifHidden')) {
+                node.style.display = _sGet(node, 'xifDisplay') || '';
+                _sSet(node, 'xifHidden', false);
+            }
         }
 
         if (xBind != null) {
@@ -1465,7 +1532,8 @@ var shadowProxy = (function () {
             return;
         }
 
-        for (let child of node.children) {
+        // Snapshot: node.children é uma coleção viva e o render pode inserir/remover filhos.
+        for (let child of Array.from(node.children)) {
             // x-data / proxy-target aninhado é renderizado pelo próprio componente
             if (child.hasAttribute('x-data') || child.hasAttribute('proxy-target')) continue;
 
@@ -1575,6 +1643,7 @@ var shadowProxy = (function () {
         const list = _evalExpr(listExp, parentScope);
         const xKeyExpr = node.getAttribute('x-key') || null;
 
+        _maybeRecache(node);
         if (_sGet(node, 'template') == null) _cacheNode(node);
         const template = _sGet(node, 'template');
         const statics = _sGet(node, 'statics') || { lead: [], trail: [] };
@@ -1586,7 +1655,9 @@ var shadowProxy = (function () {
                 g.nodes.forEach(_destroyNode);
             });
             Array.from(node.children).forEach(function (c) {
-                if (!_sGet(c, 'static')) c.remove();
+                if (_sGet(c, 'static')) return;
+                _destroyNode(c);   // sem isso o effect/listener sobrevive no nó destacado (zumbi)
+                c.remove();
             });
             _sSet(node, 'keys', []);
             _sSet(node, 'groups', []);
@@ -1710,7 +1781,9 @@ var shadowProxy = (function () {
         // ── Remove filhos extras não rastreados (preserva x-static) ───────────
         const newNodeSet = new Set(newNodes);
         Array.from(node.children).forEach(function (child) {
-            if (!newNodeSet.has(child) && !_sGet(child, 'static')) child.remove();
+            if (newNodeSet.has(child) || _sGet(child, 'static')) return;
+            _destroyNode(child);   // sem isso o effect/listener sobrevive no nó destacado (zumbi)
+            child.remove();
         });
 
         // ── Insere/reordena (statics iniciais + itens + statics finais) ───────
@@ -1799,6 +1872,45 @@ var shadowProxy = (function () {
         root.querySelectorAll('[x-for]').forEach(_cacheNode);
     }
 
+    // ─── refreshTemplates ───────────────────────────────────────────────────
+    // Invalida o cache de template do x-for quando o usuário troca o innerHTML
+    // do container após initProxy(). Uso:
+    //   el.innerHTML = '<span x-bind="{it.n}"></span>';
+    //   shadowProxy.refreshTemplates();   // ou refreshTemplates(el)
+    // Order-independent: só marca dirty e valida no próximo render — se o DOM
+    // não mudou, o cache é mantido e a chamada é inofensiva.
+    function _refreshTemplates(root) {
+        const scope = (root && root.nodeType === Node.ELEMENT_NODE) ? root : document;
+        if (scope.hasAttribute && scope.hasAttribute('x-for')) _sSet(scope, 'templateDirty', true);
+        scope.querySelectorAll('[x-for]').forEach(function (el) { _sSet(el, 'templateDirty', true); });
+    }
+
+    function _maybeRecache(node) {
+        if (!_sGet(node, 'templateDirty')) return;
+        _sDelete(node, 'templateDirty');
+        if (_sGet(node, 'template') == null) return;   // nada cacheado: _cacheNode resolve
+        const groups = _sGet(node, 'groups') || [];
+        const statics = _sGet(node, 'statics') || { lead: [], trail: [] };
+        const known = new Set(statics.lead.concat(statics.trail));
+        groups.forEach(function (g) { g.nodes.forEach(function (n) { known.add(n); }); });
+        const current = Array.from(node.children);
+        if (current.length === known.size && current.every(function (c) { return known.has(c); })) return;   // DOM intacto: mantém cache
+        // DOM trocado externamente: destrói os rastreados e limpa os caches p/ re-cache.
+        groups.forEach(function (g) {
+            g.nodes.forEach(function (n) {
+                _destroyNode(n);
+                if (n.parentNode === node) n.remove();
+            });
+        });
+        statics.lead.concat(statics.trail).forEach(function (n) {
+            if (!n.isConnected || n.parentNode !== node) _destroyNode(n);
+        });
+        _sDelete(node, 'template');
+        _sDelete(node, 'statics');
+        _sDelete(node, 'groups');
+        _sDelete(node, 'keys');
+    }
+
     // ─── Apply ────────────────────────────────────────────────────────────────
 
     function _applyTarget(key, doRender) {
@@ -1810,7 +1922,7 @@ var shadowProxy = (function () {
         if (!targets.length) return;
 
         const data = _store[key];
-        if (!data) return;
+        if (!data || typeof data !== 'object') return;
 
         targets.forEach(function (target) {
             if (typeof data.$beforeRender === 'function') {
@@ -1855,8 +1967,9 @@ var shadowProxy = (function () {
                 if (_pendingBinds.has(key)) {
                     const pending = _pendingBinds.get(key);
                     _pendingBinds.delete(key);
-                    pending.forEach(function (p) {
-                        _bindEvents(p.el, p.scope, p.key);
+                    pending.forEach(function (entry, el) {
+                        if (!el.isConnected) return;   // destacado sem destroy: descarta, não re-tenta
+                        _bindEvents(el, entry.scope, entry.key);
                     });
                 }
 
@@ -1864,10 +1977,17 @@ var shadowProxy = (function () {
                 if (target.hasAttribute('x-cloak')) target.removeAttribute('x-cloak');
                 target.querySelectorAll('[x-cloak]').forEach(function (el) { el.removeAttribute('x-cloak'); });
 
-                if (typeof data.$afterRender === 'function') {
-                    try { data.$afterRender(target); } catch (e) { _reportError(ERROR_TYPES.LIFECYCLE, '$afterRender threw', { message: e.message, component: key }); }
+                // Hooks pós-pump contam como trabalho interno: mutation aqui que
+                // reagenda pump aprofunda a cascata (o guarda de loop enxerga).
+                _pumpRunning = true;
+                try {
+                    if (typeof data.$afterRender === 'function') {
+                        try { data.$afterRender(target); } catch (e) { _reportError(ERROR_TYPES.LIFECYCLE, '$afterRender threw', { message: e.message, component: key }); }
+                    }
+                    target.dispatchEvent(new CustomEvent('after-render', { bubbles: false }));
+                } finally {
+                    _pumpRunning = false;
                 }
-                target.dispatchEvent(new CustomEvent('after-render', { bubbles: false }));
             });
         });
 
@@ -2060,13 +2180,14 @@ var shadowProxy = (function () {
 
         _modelRegistryRemove(key);
         _pendingBinds.delete(key);
+        delete _forErrDeps[key];
     }
 
     // ─── Public API ───────────────────────────────────────────────────────────
     return {
 
         name: 'shadow-proxy',
-        version: '2.8.0',
+        version: '2.9.0',
 
         /** Proxy raiz dos stores: shadowProxy.template.<key>.<prop> = valor */
         template: {},
@@ -2088,6 +2209,13 @@ var shadowProxy = (function () {
         /** Inicializa x-model no documento (ou em root). Chamar de novo após injetar HTML. */
         initModels: _initModels,
 
+        /**
+         * Invalida o cache de template dos `x-for` após troca manual do innerHTML
+         * de um container. Sem argumento varre o documento; com root, só a subárvore.
+         * Se o DOM não mudou, mantém o cache (chamada inofensiva).
+         */
+        refreshTemplates: _refreshTemplates,
+
         /** Destrói um componente (key) ou todos. Dispara $beforeDestroy/$afterDestroy. */
         destroy: function (key) {
             if (key) {
@@ -2100,6 +2228,17 @@ var shadowProxy = (function () {
         /** Inicializa o sistema reativo (após DOM pronto). Pode ser chamado de novo após destroy(). */
         initProxy: function () {
             const self = this;
+
+            // Escrita antes do 1º initProxy(): o template ainda é o objeto
+            // plano inicial — adota os dados no _store em vez de perdê-los.
+            if (!_templateAdopted) {
+                _templateAdopted = true;
+                const pre = self.template;
+                if (pre) Object.keys(pre).forEach(function (k) {
+                    if (k === '__raw__') return;
+                    _store[k] = pre[k];
+                });
+            }
 
             if (!document.getElementById('shadow-proxy-cloak')) {
                 const st = document.createElement('style');
@@ -2114,8 +2253,13 @@ var shadowProxy = (function () {
                     _reportError(ERROR_TYPES.PROXY_TARGET, 'x-data / proxy-target sem nome', { element: _elementId(el) });
                     return;
                 }
-                if (!_store[key]) _store[key] = {};
-                if (!_proxies[key]) _proxies[key] = _makeProxy(_store[key], key);
+                if (!(key in _store) || _store[key] === undefined) _store[key] = {};
+                const rawScan = _store[key];
+                if (rawScan !== null && typeof rawScan === 'object') {
+                    if (!_proxies[key] || _proxies[key].__raw !== rawScan) _proxies[key] = _makeProxy(rawScan, key);
+                } else {
+                    delete _proxies[key];
+                }
                 if (el.hasAttribute('x-for')) _cacheNode(el);
                 _cacheTemplates(el);
                 _scheduleApply(key);   // 1º render (limpa x-for vazio, remove x-cloak)
@@ -2125,12 +2269,15 @@ var shadowProxy = (function () {
                 get(target, key) {
                     if (key === '__raw__') return target;
                     if (typeof key !== 'string' || key === 'then' || key === 'toJSON') return undefined;
-                    if (!target[key]) target[key] = {};
-                    if (!_proxies[key] || _proxies[key].__raw !== target[key]) {
-                        _proxies[key] = _makeProxy(target[key], key);
-                    }
+                    if (!(key in target)) target[key] = {};
                     const raw = target[key];
-                    if (raw && typeof raw === 'object' && !_destroyBound.has(raw) && Object.isExtensible(raw)) {
+                    // Top-level pode ser primitivo (template.contador = 5): devolve
+                    // direto, sem Proxy (new Proxy(5) lançaria TypeError).
+                    if (raw === null || typeof raw !== 'object') return raw;
+                    if (!_proxies[key] || _proxies[key].__raw !== raw) {
+                        _proxies[key] = _makeProxy(raw, key);
+                    }
+                    if (!_destroyBound.has(raw) && Object.isExtensible(raw)) {
                         Object.defineProperty(raw, 'destroy', {
                             configurable: true,
                             enumerable: false,

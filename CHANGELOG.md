@@ -4,6 +4,77 @@ All notable changes to shadow-proxy are documented here.
 
 ---
 
+## [Unreleased]
+
+### 🐛 Corrigido
+- **`x-on` com prop nunca inicializada falhava em silêncio.** A expressão ia para `pendingBinds` sem instalar listener e sem nenhum erro — o clique morria sem deixar rastro e typo de prop nunca aparecia. Agora o listener é instalado na hora (só expressão bloqueada continua recusada no bind): clicar sem a prop reporta `x-on-unsafe` via `onError` com o nome da prop na mensagem (`"out" não existe no scope`), e quando a prop aparece o mesmo handler funciona sem rebind, porque todas as leituras são vivas. Completa a promessa da 2.9.0; nada muda para quem já inicializa o estado.
+
+- **`Object.assign($root, {innerHTML})` injetava HTML.** O guarda de chamadas só inspecionava métodos chamados *no* Node — `Object.assign` (chamado no `Object`, com o Node de argumento) copiava chaves arbitrárias para o elemento, contornando o bloqueio de `innerHTML`. Agora `Object.assign` com alvo Node lança `SecurityError`; com alvo comum continua funcionando. O bloqueio vive na própria função entregue (Proxy sobre `Object`), então contornos pelo valor — `reduce(Object.assign, …)`, `tmp.f = Object.assign`, `fn = Object.assign` — recebem o `assign` embrulhado e também lançam. `Object.create` com proto Node bloqueado pelo mesmo mecanismo. `Element.setHTMLUnsafe` (API moderna de injeção de HTML) entrou na blocklist de Nodes.
+- **`x-if` destruía o `display` inline.** Mostrar setava `display = ''`, perdendo `flex`/`grid`/etc. declarados no `style`. Agora o valor original é guardado ao ocultar e restaurado ao exibir — e só se o próprio `x-if` ocultou (flag): primeiro render já visível não toca no `display`.
+- **Escrita antes do `initProxy()` se perdia em silêncio.** O `template` inicial é um objeto plano, substituído pelo Proxy no init — dados escritos antes sumiam. Agora o 1º `initProxy()` adota esses dados no store. De quebra, o scan de containers não sobrescreve mais top-level falsy (`0`, `''`) com `{}` nem tenta `new Proxy(primitivo)` (crash no re-init após `destroy` + valor primitivo).
+- **Falso "loop de render" em updates legítimos.** O guarda contava pumps desde o último macrotask — 300 updates sequenciais com `await` disparavam `render-error` e **descartavam renders pendentes**. Agora conta profundidade de cascata: só reagendamento pedido por trabalho interno (effects, `$beforeRender`, `$afterRender` + evento `after-render`) aprofunda; pump pedido só por código externo zera a contagem — sequenciais nunca disparam, e loop real via `$afterRender` é diagnosticado sem descartar renders. Travamento de verdade: com a trava atuada, reagendamento interno é recusado (sem fila) até um pump externo recuperar o sistema — loop infinito para em ~101 em vez de rodar até travar a aba. Dois efeitos documentados: (1) no ciclo interrompido o DOM fica 1 passo atrás do estado (ex.: 101 na tela, 102 no store); (2) qualquer update externo — até de outro componente — drena o pendente (curando o DOM) mas reativa o loop defeituoso por +100 ciclos, com novo `render-error`. A aba nunca congela.
+
+### 🧪 Testes
+- **186 testes** (eram 181) — 5 novos: bloqueio de `Object.assign` em Node (direto + 3 contornos + `setHTMLUnsafe`; legítimo intacto), restauração de `display` pelo `x-if` (inclui 1º render já visível), 300 updates sequenciais sem falso `render-error`, re-init após `destroy` + top-level primitivo, e loop infinito via `$afterRender` travado em ~101 com 1 `render-error`.
+
+### 📝 Notas
+- O endurecimento do `x-on` na 2.9.0 (fim da criação implícita de props) quebrou quem contava com ela — na prática, um breaking dentro de um minor. A partir daqui esse tipo de mudança sai como major (ver `RELEASING.md`).
+
+---
+
+## [2.9.0] - Finalização
+
+### ✨ Adicionado
+- **`shadowProxy.refreshTemplates([root])`** — invalida o cache de template do `x-for` após troca manual do `innerHTML` do container. Order-independent (marca dirty, valida no próximo render) e inofensiva quando o DOM não mudou.
+- **Guarda de duplo carregamento** — um segundo `<script>` da lib no mesmo documento reutiliza a instância existente em vez de criar um segundo estado singleton (sem resetar o store, sem binds duplicados).
+
+### 🐛 Corrigido
+- **`x-on` criava props novas com qualquer nome.** Alvo de atribuição desconhecido agora é erro `x-on-unsafe` via `onError` (typo ou prop deletada), em vez de escrita fantasma no store. Expressões com identificadores ainda inexistentes continuam pendentes e bindam via retry quando a prop aparece.
+- **`template.key = <primitivo>` quebrava a leitura.** `new Proxy(5)` lançava `TypeError` em todo acesso seguinte. Top-level agora aceita primitivos (devolve direto, sem Proxy) e continua notificando watchers; `_applyTarget` ignora valores não-objeto com segurança.
+- **`x-model` no próprio container `x-for` nunca bindava.** `_initModels` pulava o elemento quando ele mesmo tinha `x-for` (`closest` inclui o próprio). Agora só pula `x-for` ancestral — `<select x-for="op in opcoes" x-model="filtros.tipo">` funciona nos dois sentidos.
+- **Nós extras removidos pelo `x-for` viravam zumbis.** As duas remoções de "filhos não rastreados" (lista vazia e reconciliação) chamavam `remove()` sem `_destroyNode` — effects e listeners sobreviviam no nó destacado. Ambos os caminhos agora destroem antes de remover.
+- **`_pendingBinds` explodia exponencialmente (4M+ entradas).** A fila de retry de `x-on` era um Set de objetos sem dedupe: um botão com 2 `x-on` attrs que nunca binda dobrava as entradas a cada apply (2²² após ~22 applies), travando o navegador com GC churn — era a causa dos 78s na suíte. A fila agora é `Map<key, Map<Element, entry>>` dedupada por elemento (com scope sempre fresco) e descarta elementos destacados no retry.
+- **`typeof` de prop ausente não reagia.** `x-bind="typeof foo"` retornava `'undefined'` sem rastrear a dependência. Agora registra a dep e atualiza quando a prop aparece.
+
+### 🛡️ Segurança / robustez
+- **Fallback profundo de `oldVal`.** Quando `structuredClone` está ausente ou falha (ex: objeto com função), o snapshot de watcher usava `Object.assign` raso e o `oldVal` aninhado vinha alterado. Novo `_deepClone()` recursivo com proteção de ciclo (clona `Date`/`RegExp`; funções e instâncias de classe por referência).
+
+### ♻️ Refatorado
+- **Flush em pump único.** `_scheduleFlush` (effects) e `_scheduleApply` (`_applyTarget`) rodavam em microtasks independentes que podiam intercalar arbitrariamente. Agora drenam na mesma microtask em ordem determinística (`$beforeRender` → effects → bindings/`$afterRender` → sync de models), com os mesmos guards de loop (10 gerações / 100 ciclos).
+- **`template` getter usa `key in target`** em vez de teste falsy — valores top-level falsos (`0`, `''`, `false`, `null`) não são mais substituídos por `{}` na leitura.
+- **`_destroyKey` limpa `_forErrDeps[key]`** (sentinela de `x-for` inválido não vaza entre destroy/re-init).
+- **Render itera sobre snapshot** (`Array.from(node.children)`) em vez da coleção viva.
+
+### 🧪 Testes
+- **180 testes** (eram 169) — 11 novos no grupo `🚀 v2.9.0 — finalização`: 9 observados falhando antes do fix correspondente (failing-first, incluindo o storm de `pendingBinds`) e 2 travas de comportamento que já passavam (ordem `$beforeRender → DOM → $afterRender` e reatividade de `typeof`).
+- Um setup de teste existente (`Ternário dentro de objeto literal`) passou a declarar `out` explicitamente — ele dependia da criação implícita via `x-on` que foi removida (assert inalterado).
+- Suíte validada contra `shadow-proxy.js` **e** `shadow-proxy.min.js` em Chromium real (179/179 em ambos).
+
+### 📝 Notas
+- **`shadow-proxy.min.js` estava obsoleto** (gerado antes da 2.8.0, sem os fixes de segurança dela) — reconstruído com terser a partir do fonte 2.9.0, com `.gz` atualizado. Claim de tamanho corrigido para o valor real (~11.9KB gzip).
+- `package.json` alinhado em 2.9.0 (estava em 2.7.4); `shadow-proxy.d.ts` ganhou `refreshTemplates()` e perdeu o global `proxy` inexistente.
+- `update.bat` não contém mais token hardcoded (voltou a pedir via prompt/env — **revogue o token antigo no npm**).
+
+---
+
+## [2.8.0] - Endurecimento e correções
+
+### 🐛 Corrigido
+- **`x-model` fora de `x-for` ignorava o tipo do campo.** `<input type="number">` gravava **string** e `<select multiple>` gravava apenas o primeiro valor. O handler de input agora usa `_readModelValue()`, o mesmo caminho já usado dentro de `x-for`.
+
+### 🛡️ Segurança
+- **Escrita de propriedade em Node contornava o bloqueio de URL.** `$ref.link.href = u` (e `src`, `action`, `formaction`, `data`, `poster`, `ping`) aceitava `javascript:`/`vbscript:`/`data:text/html`, pois o bloqueio só cobria `setAttribute`. A atribuição agora passa por `_isUnsafeUrl()`.
+- **Acesso a `Attr` bloqueado em Nodes:** `attributes`, `getAttributeNode(NS)` e `setAttributeNode(NS)` entram em `_NODE_BLOCKED`, fechando o mesmo desvio via `el.attributes.href.value`.
+- **Blocklist completada:** `getOwnPropertyNames` e `getOwnPropertySymbols` agora são bloqueados.
+
+### 📝 Documentação
+- Browser support do README corrigido para o mínimo real (Chrome 64+, Firefox 78+, Safari 11.1+, Edge 79+, Opera 51+).
+- Versão alinhada em README, `index.html`, `play-ground.html` e código.
+- `TODO.md` atualizado: itens já resolvidos removidos.
+- Suíte de testes: 5 testes de `x-model` ajustados para focar o input antes do evento (guarda de autofill) e 6 regressões da 2.8.0 adicionadas — **169 testes**.
+
+---
+
 ## [2.7.5] - Correção de path relativo em x-model
 
 ### 🐛 Corrigido

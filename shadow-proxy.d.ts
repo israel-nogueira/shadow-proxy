@@ -58,6 +58,10 @@ export interface ShadowProxy {
    * Reactive store proxy. Access via `shadowProxy.template.<key>`.
    * Any assignment triggers a re-render of the matching `[x-data]` element.
    *
+   * Top-level primitives (`shadowProxy.template.count = 5`) are accepted
+   * without crashing and still notify watchers, but only object values
+   * drive rendering.
+   *
    * @example
    * shadowProxy.template.app.title = 'Hello';
    * shadowProxy.template.list.items = [{ name: 'A' }, { name: 'B' }];
@@ -107,6 +111,20 @@ export interface ShadowProxy {
    * shadowProxy.initModels();
    */
   initModels(): void;
+
+  /**
+   * Invalidates the cached `x-for` templates after manually replacing the
+   * `innerHTML` of a loop container. Without arguments, scans the whole
+   * document; with `root`, only that subtree. If the DOM did not change,
+   * the cache is kept and the call is a no-op.
+   *
+   * @param root  Optional subtree root to limit the invalidation.
+   *
+   * @example
+   * document.querySelector('#lista').innerHTML = '<span x-bind="{it.nome}"></span>';
+   * shadowProxy.refreshTemplates();
+   */
+  refreshTemplates(root?: Element | Document): void;
 
   /**
    * Registers `x-on:*` listeners on elements inside `root`.
@@ -181,5 +199,4 @@ declare global {
   interface Window {
     shadowProxy: ShadowProxy;
   }
-  const proxy: ShadowProxy;
 }

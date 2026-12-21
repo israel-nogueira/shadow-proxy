@@ -1,0 +1,37 @@
+name: Test suite
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Run headless suite (src + min build)
+        run: npm test
+
+  matrix:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [firefox, webkit]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Install dependencies (no browser download)
+        run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Install Playwright browser + OS deps
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - name: Run real-time suite on ${{ matrix.browser }}
+        run: node test/run-matrix.js ${{ matrix.browser }}

@@ -671,7 +671,7 @@
 
 	<!-- ═══════════════ UI ═══════════════ -->
 	<h1>shadow-proxy<span>.js</span> — Test Suite</h1>
-	<p class="subtitle">v2.7.4 · testes automatizados de reatividade, segurança e edge cases</p>
+	<p class="subtitle">v2.9.0 · testes automatizados de reatividade, segurança e edge cases</p>
 
 	<div class="controls">
 		<button onclick="runAll()">▶ Rodar todos</button>
@@ -1316,6 +1316,7 @@
 					await wait(10);
 					const input = T('[x-data="t_model"] input[type="text"]');
 					input.value = 'digitado';
+					input.focus();
 					input.dispatchEvent(new Event('input'));
 					await wait(10);
 					assert(shadowProxy.template.t_model.nome === 'digitado', `got "${shadowProxy.template.t_model.nome}"`);
@@ -1409,6 +1410,7 @@
 					await wait(10);
 					const input = T('[x-data="t_model_deep"] input');
 					input.value = 'deep';
+					input.focus();
 					input.dispatchEvent(new Event('input'));
 					await wait(10);
 					assert(shadowProxy.template.t_model_deep.user.nome === 'deep', `esperado "deep", got "${shadowProxy.template.t_model_deep.user.nome}"`);
@@ -2524,6 +2526,7 @@
 			{
 				name: 'Ternário dentro de objeto literal funciona',
 				fn: async () => {
+					shadowProxy.template.t_on_literal.out = '';
 					shadowProxy.template.t_on_literal.flag = true;
 					await wait(20);
 					T('[x-data="t_on_literal"] .ol-btn-tern-obj').click();
@@ -2696,6 +2699,7 @@
 					await wait(20);
 					const i1 = T('[x-data="t_model_arr"] .ma-1');
 					i1.value = 'editado';
+					i1.focus();
 					i1.dispatchEvent(new Event('input'));
 					await wait(20);
 					assert(shadowProxy.template.t_model_arr.itens[1] === 'editado', `esperado "editado", got "${shadowProxy.template.t_model_arr.itens[1]}"`);
@@ -2710,6 +2714,7 @@
 					const i1 = T('[x-data="t_model"] input[type="text"]');
 					const i2 = T('[x-data="t_model"] .input2');
 					i2.value = 'via-input2';
+					i2.focus();
 					i2.dispatchEvent(new Event('input'));
 					await wait(20);
 					assert(i1.value === 'via-input2', `input1 não sincronizou: "${i1.value}"`);
@@ -2763,6 +2768,7 @@
 					const unsub = shadowProxy.on('t_setdeep_fallback.val', (novo) => { fired = novo; });
 					const input = T('.mf-orphan-input'); // sobrevive ao destroy por estar FORA do container destruído
 					input.value = 'digitado-apos-destroy';
+					input.focus();
 					input.dispatchEvent(new Event('input'));
 					await wait(20);
 					unsub();
@@ -3113,6 +3119,465 @@
 		]);
 
 		// ══════════════════════════════════════════════════════════════
+
+		// ─────────────────────────────────────────────
+		//  🛡️ v2.8.0 — regressões
+		// ─────────────────────────────────────────────
+		async function v280Mount(key, html) {
+			const host = document.createElement('div');
+			host.setAttribute('x-data', key);
+			host.innerHTML = html;
+			document.body.appendChild(host);
+			shadowProxy.initProxy();
+			await wait(20);
+			return host;
+		}
+		function v280Unmount(key, host) { try { shadowProxy.destroy(key); } catch (e) { } host.remove(); }
+
+		group('🛡️ v2.8.0 — regressões', [
+			{
+				name: 'x-model type=number (fora de x-for) grava number',
+				fn: async () => {
+					const host = await v280Mount('t_v280_num', '<input type="number" x-model="q">');
+					try {
+						const i = host.querySelector('input');
+						i.focus(); i.value = '5';
+						i.dispatchEvent(new Event('input'));
+						await wait(20);
+						const q = shadowProxy.template.t_v280_num.q;
+						assert(q === 5, `esperado number 5, got ${typeof q} ${JSON.stringify(q)}`);
+					} finally { v280Unmount('t_v280_num', host); }
+				}
+			},
+			{
+				name: 'x-model select multiple (fora de x-for) grava todos os valores',
+				fn: async () => {
+					const host = await v280Mount('t_v280_sel', '<select multiple x-model="v"><option>1</option><option>2</option></select>');
+					try {
+						const sel = host.querySelector('select');
+						sel.options[0].selected = true; sel.options[1].selected = true;
+						sel.dispatchEvent(new Event('change'));
+						await wait(20);
+						const v = Array.from(shadowProxy.template.t_v280_sel.v || []);
+						assert(JSON.stringify(v) === '["1","2"]', `esperado ["1","2"], got ${JSON.stringify(v)}`);
+					} finally { v280Unmount('t_v280_sel', host); }
+				}
+			},
+			{
+				name: 'x-on: escrita de href em Node com javascript: é bloqueada',
+				fn: async () => {
+					const host = await v280Mount('t_v280_href', '<a x-ref="l" href="#seguro">l</a><button class="go" x-on:click="$ref.l.href = u">b</button>');
+					try {
+						shadowProxy.template.t_v280_href.u = 'javascript:alert(1)';
+						await wait(20);
+						host.querySelector('.go').click();
+						await wait(20);
+						const h = host.querySelector('a').getAttribute('href');
+						assert(!/^javascript:/i.test(h), `href foi sobrescrito: "${h}"`);
+					} finally { v280Unmount('t_v280_href', host); }
+				}
+			},
+			{
+				name: 'x-on: escrita de href em Node com URL https continua permitida',
+				fn: async () => {
+					const host = await v280Mount('t_v280_href_ok', '<a x-ref="l" href="#seguro">l</a><button class="go" x-on:click="$ref.l.href = u">b</button>');
+					try {
+						shadowProxy.template.t_v280_href_ok.u = 'https://example.com/ok';
+						await wait(20);
+						host.querySelector('.go').click();
+						await wait(20);
+						const h = host.querySelector('a').getAttribute('href');
+						assert(h === 'https://example.com/ok', `href esperado https://example.com/ok, got "${h}"`);
+					} finally { v280Unmount('t_v280_href_ok', host); }
+				}
+			},
+			{
+				name: 'x-on: attributes.href.value em Node é bloqueado',
+				fn: async () => {
+					const host = await v280Mount('t_v280_attr', '<a x-ref="l" href="#seguro">l</a><button class="go" x-on:click="$ref.l.attributes.href.value = u">b</button>');
+					try {
+						shadowProxy.template.t_v280_attr.u = 'javascript:alert(1)';
+						await wait(20);
+						host.querySelector('.go').click();
+						await wait(20);
+						const h = host.querySelector('a').getAttribute('href');
+						assert(h === '#seguro', `href foi alterado via attributes: "${h}"`);
+					} finally { v280Unmount('t_v280_attr', host); }
+				}
+			},
+			{
+				name: 'blocklist: Object.getOwnPropertyNames bloqueado (Object.keys continua liberado)',
+				fn: async () => {
+					const host = await v280Mount('t_v280_bl', '<p class="a" x-bind="Object.getOwnPropertyNames(o)"></p><p class="b" x-bind="Object.keys(o)"></p>');
+					try {
+						shadowProxy.template.t_v280_bl.o = { x: 1 };
+						await wait(20);
+						assert(host.querySelector('.a').textContent.trim() === '', 'getOwnPropertyNames não foi bloqueado');
+						assert(host.querySelector('.b').textContent.trim() === 'x', 'Object.keys deveria continuar funcionando');
+					} finally { v280Unmount('t_v280_bl', host); }
+				}
+			},
+		]);
+
+		group('🚀 v2.9.0 — finalização', [
+			{
+				name: 'x-on com identificador inexistente não cria prop e reporta via onError',
+				fn: async () => {
+					const host = await v280Mount('t_v290_nocreate', '<button class="go" x-on:click="nova = 1">b</button>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						await wait(30);
+						shadowProxy.onError = (e) => errs.push(e);
+						host.querySelector('.go').click();
+						await wait(20);
+						const keys = Object.keys(shadowProxy.template.t_v290_nocreate);
+						assert(keys.indexOf('nova') === -1, `prop "nova" foi criada no store: [${keys}]`);
+						assert(errs.some((e) => e.type === 'x-on-unsafe' && /nova/.test(e.message || '')),
+							`onError sem x-on-unsafe nomeando "nova": ${JSON.stringify(errs)}`);
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_v290_nocreate', host); }
+				}
+			},
+			{
+				name: 'x-on com prop tardia funciona quando ela aparece (sem rebind, sem erro)',
+				fn: async () => {
+					const host = await v280Mount('t_v290_late', '<button class="go" x-on:click="n = n + 1">b</button>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						await wait(30);
+						shadowProxy.template.t_v290_late.n = 41;
+						await wait(30);
+						shadowProxy.onError = (e) => errs.push(e);
+						host.querySelector('.go').click();
+						await wait(20);
+						assert(shadowProxy.template.t_v290_late.n === 42, `esperado 42, got ${shadowProxy.template.t_v290_late.n}`);
+						assert(errs.length === 0, `onError inesperado: ${JSON.stringify(errs)}`);
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_v290_late', host); }
+				}
+			},
+			{
+				name: 'x-on após delete da prop reporta erro e não recria',
+				fn: async () => {
+					const host = await v280Mount('t_v290_nodel', '<button class="go" x-on:click="val = val + 1">b</button>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						shadowProxy.template.t_v290_nodel.val = 41;
+						await wait(30);
+						delete shadowProxy.template.t_v290_nodel.val;
+						await wait(20);
+						shadowProxy.onError = (e) => errs.push(e);
+						host.querySelector('.go').click();
+						await wait(20);
+						const keys = Object.keys(shadowProxy.template.t_v290_nodel);
+						assert(keys.indexOf('val') === -1, `prop "val" foi recriada: [${keys}]`);
+						assert(errs.some((e) => e.type === 'x-on-unsafe'), `onError sem x-on-unsafe: ${JSON.stringify(errs)}`);
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_v290_nodel', host); }
+				}
+			},
+			{
+				name: 'template.key aceita primitivos sem quebrar a leitura',
+				fn: async () => {
+					shadowProxy.template.t_v290_prim = 5;
+					await wait(10);
+					assert(shadowProxy.template.t_v290_prim === 5, 'number não sobreviveu');
+					shadowProxy.template.t_v290_prim = 'txt';
+					await wait(10);
+					assert(shadowProxy.template.t_v290_prim === 'txt', 'string não sobreviveu');
+					const seen = [];
+					const un = shadowProxy.on('t_v290_prim', (n, o) => seen.push([n, o]));
+					try {
+						shadowProxy.template.t_v290_prim = true;
+						await wait(10);
+						assert(shadowProxy.template.t_v290_prim === true, 'boolean não sobreviveu');
+						assert(seen.length === 1 && seen[0][0] === true && seen[0][1] === 'txt', `watcher errado: ${JSON.stringify(seen)}`);
+					} finally { un(); shadowProxy.destroy('t_v290_prim'); }
+				}
+			},
+			{
+				name: 'watcher oldVal profundo quando structuredClone falha (fallback)',
+				fn: async () => {
+					const host = await v280Mount('t_v290_deep', '<span class="o" x-bind="obj.nested.v"></span>');
+					try {
+						shadowProxy.template.t_v290_deep.obj = { fn: function () { return 1; }, nested: { v: 1 } };
+						await wait(30);
+						let got = null;
+						const un = shadowProxy.on('t_v290_deep.obj', (n, o) => { got = { n: n, o: o }; });
+						try {
+							shadowProxy.template.t_v290_deep.obj.nested.v = 2;
+							await wait(30);
+							assert(got && got.o && got.o.nested.v === 1, `oldVal raso: ${JSON.stringify(got && got.o && got.o.nested)}`);
+							assert(typeof got.o.fn === 'function', 'fallback perdeu a função por referência');
+							assert(got.n.nested.v === 2, 'newVal errado');
+							assert(host.querySelector('.o').textContent.trim() === '2', 'DOM não reagiu');
+						} finally { un(); }
+					} finally { v280Unmount('t_v290_deep', host); }
+				}
+			},
+			{
+				name: 'typeof de prop ausente reage quando a prop aparece',
+				fn: async () => {
+					const host = await v280Mount('t_v290_typeof', '<span class="o" x-bind="typeof foo"></span>');
+					try {
+						await wait(30);
+						assert(host.querySelector('.o').textContent.trim() === 'undefined', 'deveria começar undefined');
+						shadowProxy.template.t_v290_typeof.foo = 42;
+						await wait(30);
+						assert(host.querySelector('.o').textContent.trim() === 'number', `travou em: "${host.querySelector('.o').textContent.trim()}"`);
+					} finally { v280Unmount('t_v290_typeof', host); }
+				}
+			},
+			{
+				name: 'x-model no próprio container x-for',
+				fn: async () => {
+					const host = await v280Mount('t_v290_selfor', '<select class="s" x-for="op in opcoes" x-model="filtros.tipo"><option value="{op.value}">{op.label}</option></select>');
+					try {
+						shadowProxy.template.t_v290_selfor.opcoes = [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }];
+						await wait(30);
+						shadowProxy.template.t_v290_selfor.filtros = { tipo: 'b' };
+						await wait(30);
+						const sel = host.querySelector('select');
+						assert(sel.options.length === 2, `options: ${sel.options.length}`);
+						assert(sel.value === 'b', `model não sincronizou, value="${sel.value}"`);
+						sel.value = 'a';
+						sel.dispatchEvent(new Event('change'));
+						await wait(20);
+						assert(shadowProxy.template.t_v290_selfor.filtros.tipo === 'a', 'change não escreveu no store');
+					} finally { v280Unmount('t_v290_selfor', host); }
+				}
+			},
+			{
+				name: 'ordem: $beforeRender vê DOM antigo, $afterRender vê DOM novo',
+				fn: async () => {
+					const host = await v280Mount('t_v290_order', '<span class="o" x-bind="v"></span>');
+					try {
+						const seen = [];
+						shadowProxy.template.t_v290_order.v = '';
+						await wait(30);
+						shadowProxy.template.t_v290_order.$beforeRender = function () { seen.push('before:' + host.querySelector('.o').textContent); };
+						shadowProxy.template.t_v290_order.$afterRender = function () { seen.push('after:' + host.querySelector('.o').textContent); };
+						seen.length = 0;
+						shadowProxy.template.t_v290_order.v = 'A';
+						await wait(30);
+						assert(seen.join('|') === 'before:|after:A', `ordem errada: [${seen}]`);
+					} finally { v280Unmount('t_v290_order', host); }
+				}
+			},
+			{
+				name: 'refreshTemplates recarrega template de x-for alterado',
+				fn: async () => {
+					const host = await v280Mount('t_v290_tpl', '<div class="box" x-for="it in lista"><span class="old" x-bind="{it.n}"></span></div>');
+					try {
+						shadowProxy.template.t_v290_tpl.lista = [{ n: 'a' }, { n: 'b' }];
+						await wait(30);
+						assert(host.querySelectorAll('.old').length === 2, 'setup não renderizou');
+						host.querySelector('.box').innerHTML = '<span class="nw" x-bind="novo-{it.n}"></span>';
+						shadowProxy.refreshTemplates(host);
+						shadowProxy.template.t_v290_tpl.lista = [{ n: 'c' }];
+						await wait(30);
+						assert(host.querySelectorAll('.nw').length === 1, `novo template não renderizou: ${host.querySelector('.box').innerHTML}`);
+						assert(host.querySelector('.nw').textContent.trim() === 'novo-c', 'interpolação errada');
+						assert(host.querySelectorAll('.old').length === 0, 'template antigo sobreviveu');
+					} finally { v280Unmount('t_v290_tpl', host); }
+				}
+			},
+			{
+				name: 'refreshTemplates não deixa effects zumbis',
+				fn: async () => {
+					const host = await v280Mount('t_v290_zom', '<div class="box" x-for="it in lista"><span class="old" x-bind="{it.n}"></span></div>');
+					try {
+						shadowProxy.template.t_v290_zom.lista = [{ n: 'a' }];
+						await wait(30);
+						const oldEl = host.querySelector('.old');
+						const item0 = shadowProxy.template.t_v290_zom.lista[0];
+						assert(oldEl.textContent.trim() === 'a', 'setup não renderizou');
+						host.querySelector('.box').innerHTML = '<span class="nw" x-bind="{it.n}"></span>';
+						shadowProxy.refreshTemplates();
+						shadowProxy.template.t_v290_zom.lista = [{ n: 'b' }];
+						await wait(30);
+						assert(!oldEl.isConnected, 'nó antigo continua no DOM');
+						item0.n = 'ZOMBIE';
+						await wait(30);
+						assert(oldEl.textContent.trim() === 'a', `effect zumbi atualizou nó destacado: "${oldEl.textContent.trim()}"`);
+					} finally { v280Unmount('t_v290_zom', host); }
+				}
+			},
+			{
+				name: 'segunda tag script reutiliza a instância (sem resetar o store)',
+				fn: async () => {
+					const prev = window.shadowProxy;
+					const scriptsBefore = document.querySelectorAll('script[src*="shadow-proxy"]').length;
+					const src = document.querySelector('script[src*="shadow-proxy"]').src;
+					shadowProxy.template.t_v290_double = { keep: 'yes' };
+					await wait(20);
+					try {
+						await new Promise((res, rej) => {
+							const s = document.createElement('script');
+							s.src = src;
+							s.onload = res;
+							s.onerror = () => rej(new Error('reload falhou'));
+							document.head.appendChild(s);
+						});
+						assert(window.shadowProxy === prev, 'segundo load trocou a instância');
+						assert(window.shadowProxy.template.t_v290_double.keep === 'yes', 'store foi resetado');
+					} finally {
+						const tags = document.querySelectorAll('script[src*="shadow-proxy"]');
+						for (let i = scriptsBefore; i < tags.length; i++) tags[i].remove();
+						shadowProxy.destroy('t_v290_double');
+					}
+				}
+			},
+			{
+				name: 'pendingBinds não explode: 20 applies com botão 2x x-on sem bind',
+				fn: async () => {
+					const host = await v280Mount('t_v290_storm',
+						'<button class="go" x-on:click="nunca = nunca + 1" x-on:mouseenter="nunca = nunca + 1">b</button>' +
+						'<span class="o" x-bind="tick"></span>');
+					try {
+						shadowProxy.template.t_v290_storm.tick = 0;
+						await wait(20);
+						const t0 = performance.now();
+						for (let i = 0; i < 20; i++) {
+							shadowProxy.template.t_v290_storm.tick = i + 1;
+							for (let s = 0; s < 30; s++) await Promise.resolve();
+						}
+						const ms = performance.now() - t0;
+						assert(ms < 5000, `storm de pendingBinds: 20 applies levaram ${Math.round(ms)}ms`);
+						shadowProxy.template.t_v290_storm.nunca = 41;
+						await wait(30);
+						host.querySelector('.go').click();
+						await wait(20);
+						assert(shadowProxy.template.t_v290_storm.nunca === 42, 'retry não bindou após dedupe');
+					} finally { v280Unmount('t_v290_storm', host); }
+				}
+			},
+			{
+				name: 'Object.assign com alvo Node é bloqueado (direto, reduce, tmp.f, fn) + setHTMLUnsafe; legítimo funciona',
+				fn: async () => {
+					const host = await v280Mount('t_u_assign',
+						'<button class="setup" x-on:click="tmp.f = Object.assign; fn = Object.assign">s</button>' +
+						'<button class="go" x-on:click="Object.assign($root, {innerHTML: \'<b class=pwn>x</b>\'})">b</button>' +
+						'<button class="b2" x-on:click="tmp.f($root, {innerHTML: \'<b class=pwn2>x</b>\'})">b</button>' +
+						'<button class="b3" x-on:click="fn($root, {innerHTML: \'<b class=pwn3>x</b>\'})">b</button>' +
+						'<button class="b4" x-on:click="[{innerHTML: \'<b class=pwn4>x</b>\'}].reduce(Object.assign, $root)">b</button>' +
+						'<button class="b5" x-on:click="$root.setHTMLUnsafe(\'<b class=pwn5>x</b>\')">b</button>' +
+						'<span class="o" x-bind="Object.assign(tgt, base).a"></span>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						shadowProxy.template.t_u_assign.tgt = {};
+						shadowProxy.template.t_u_assign.base = { a: 1 };
+						shadowProxy.template.t_u_assign.tmp = {};
+						shadowProxy.template.t_u_assign.fn = null;
+						await wait(30);
+						assert(host.querySelector('.o').textContent.trim() === '1', 'Object.assign legítimo quebrou');
+						shadowProxy.onError = (e) => errs.push(e);
+						host.querySelector('.setup').click();
+						await wait(20);
+						host.querySelector('.go').click();
+						host.querySelector('.b2').click();
+						host.querySelector('.b3').click();
+						host.querySelector('.b4').click();
+						host.querySelector('.b5').click();
+						await wait(20);
+						assert(!host.querySelector('.pwn'), 'innerHTML injetado (direto)!');
+						assert(!host.querySelector('.pwn2'), 'innerHTML injetado (tmp.f)!');
+						assert(!host.querySelector('.pwn3'), 'innerHTML injetado (fn)!');
+						assert(!host.querySelector('.pwn4'), 'innerHTML injetado (reduce)!');
+						assert(!host.querySelector('.pwn5'), 'HTML injetado (setHTMLUnsafe)!');
+						const blocked = errs.filter((e) => e.type === 'security-blocked').length;
+						assert(blocked === 5, `esperado 5 security-blocked, got ${blocked}: ${JSON.stringify(errs)}`);
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_u_assign', host); }
+				}
+			},
+			{
+				name: 'x-if restaura display inline (flex), sem apagar no 1º render visível',
+				fn: async () => {
+					const host = await v280Mount('t_u_xif', '<span class="f" style="display:flex" x-if="vis">x</span>');
+					shadowProxy.template.t_u_xif2 = { vis: true };
+					const host2 = await v280Mount('t_u_xif2', '<span class="g" style="display:flex" x-if="vis">y</span>');
+					try {
+						shadowProxy.template.t_u_xif.vis = false;
+						await wait(30);
+						assert(host.querySelector('.f').style.display === 'none', 'não ocultou');
+						shadowProxy.template.t_u_xif.vis = true;
+						await wait(30);
+						assert(host.querySelector('.f').style.display === 'flex', `display perdido: "${host.querySelector('.f').style.display}"`);
+						assert(host2.querySelector('.g').style.display === 'flex', 'primeiro render visível apagou o flex');
+					} finally { v280Unmount('t_u_xif', host); v280Unmount('t_u_xif2', host2); }
+				}
+			},
+			{
+				name: '300 updates sequenciais não disparam falso loop de render',
+				fn: async () => {
+					const host = await v280Mount('t_u_300', '<span class="o" x-bind="n"></span>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						shadowProxy.template.t_u_300.n = 0;
+						await wait(30);
+						shadowProxy.onError = (e) => errs.push(e);
+						for (let i = 1; i <= 300; i++) {
+							shadowProxy.template.t_u_300.n = i;
+							for (let s = 0; s < 5; s++) await Promise.resolve();
+						}
+						for (let s = 0; s < 10; s++) await Promise.resolve();
+						await wait(20);
+						assert(host.querySelector('.o').textContent.trim() === '300', 'DOM final errado');
+						assert(!errs.some((e) => e.type === 'render-error'), `falso loop: ${JSON.stringify(errs)}`);
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_u_300', host); }
+				}
+			},
+			{
+				name: 're-init após destroy + primitivo não quebra (scan tolera primitivo)',
+				fn: async () => {
+					const host = await v280Mount('t_u_reinit', '<span class="o" x-bind="v"></span>');
+					try {
+						shadowProxy.template.t_u_reinit.v = 'x';
+						await wait(20);
+						shadowProxy.destroy('t_u_reinit');
+						shadowProxy.template.t_u_reinit = 7;
+						shadowProxy.initProxy();
+						await wait(30);
+						assert(shadowProxy.template.t_u_reinit === 7, 'primitivo perdido no re-init');
+					} finally { v280Unmount('t_u_reinit', host); }
+				}
+			},
+			{
+				name: 'loop infinito via $afterRender trava em ~101 (não roda solto)',
+				fn: async () => {
+					const host = await v280Mount('t_u_loop', '<span class="o" x-bind="n"></span>');
+					const host2 = await v280Mount('t_u_loop2', '<span class="p" x-bind="v"></span>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						shadowProxy.template.t_u_loop.n = 0;
+						await wait(30);
+						shadowProxy.onError = (e) => errs.push(e);
+						shadowProxy.template.t_u_loop.$afterRender = function () {
+							shadowProxy.template.t_u_loop.n = shadowProxy.template.t_u_loop.n + 1;
+						};
+						shadowProxy.template.t_u_loop.kick = 1;
+						await wait(500);
+						// trava: o 101º reagendamento interno dispara (report + block);
+						// o pump dele ainda roda (renderiza 101), mas o próximo
+						// reagendamento é recusado — n congela em 102.
+						assert(shadowProxy.template.t_u_loop.n === 102, `trava falhou: n=${shadowProxy.template.t_u_loop.n}`);
+						assert(host.querySelector('.o').textContent.trim() === '101', 'DOM final errado');
+						assert(errs.filter((e) => e.type === 'render-error').length === 1, `diagnóstico errado: ${JSON.stringify(errs)}`);
+						// recuperação: update externo (até de outro componente) drena
+						// o pendente (cura o DOM), mas reativa o loop por +100 ciclos.
+						shadowProxy.template.t_u_loop2.v = 'x';
+						await wait(500);
+						assert(shadowProxy.template.t_u_loop.n === 204, `recuperação errada: n=${shadowProxy.template.t_u_loop.n}`);
+						assert(host.querySelector('.o').textContent.trim() === '203', 'DOM pós-recuperação errado');
+						assert(errs.filter((e) => e.type === 'render-error').length === 2, `esperado 2º diagnóstico: ${JSON.stringify(errs)}`);
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_u_loop', host); v280Unmount('t_u_loop2', host2); }
+				}
+			},
+		]);
+
 		buildUI();
 	</script>
 </body>

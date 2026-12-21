@@ -1,0 +1,17 @@
+# shadow-proxy
+
+> Reatividade para HTML/PHP já existente: atributos `x-*` + Proxy recursivo. Zero dependências, ~12 KB gzip, sem build, sem `eval` (CSP-safe). Uso: `<script>` clássico expõe o global `shadowProxy`; chame `initProxy()` e escreva em `template.<key>.<prop>`.
+
+- [README](README.md): quickstart de 60 segundos, diretivas, API JS, magic variables, hooks, erros
+- [GRAMMAR.md](GRAMMAR.md): CONTRATO CONGELADO da linguagem de expressões — sintaxe, precedência, diferenças do JS, listas de bloqueio, magic vars. Leia antes de escrever ou julgar qualquer expressão `x-bind` / `x-if` / `x-on` / `x-for` / `x-key`
+- [RELEASING.md](RELEASING.md): semver, CHANGELOG e checklist de release
+- [CHANGELOG.md](CHANGELOG.md): histórico de versões
+- [shadow-proxy.js](shadow-proxy.js): implementação (IIFE, global `shadowProxy`, comentários em PT-BR)
+- [test-suit.html](test-suit.html): 186 testes; rode com `npm test` (Chromium headless, src+min) ou `npm run test:matrix` (Firefox/WebKit via Playwright)
+
+## Notas para agentes
+
+- Nunca sugira alternativa com `eval`: o interpretador sem `eval` é o ponto central (compatível com CSP `script-src 'self'`).
+- `x-on` nunca cria props implicitamente; alvo desconhecido é erro `x-on-unsafe`. `x-model` recebe um *caminho* (`a.b[0]`), não uma expressão.
+- `$this.dom` é `null` em item de loop reutilizado sem mudança — comportamento congelado, não bug.
+- A lib não é módulo ESM/CJS: sempre `<script>` clássico, mesmo instalada via npm.

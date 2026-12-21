@@ -3,30 +3,39 @@
 </p>
 
 <p align="center">
-    <img src="https://img.shields.io/badge/version-2.7.4-7c3aed?style=flat-square" />
+    <img src="https://img.shields.io/badge/version-2.9.0-7c3aed?style=flat-square" />
+    <a href="https://www.npmjs.com/package/shadow-proxy"><img src="https://img.shields.io/npm/v/shadow-proxy?style=flat-square" /></a>
     <img src="https://img.shields.io/badge/zero%20dependencies-✓-22c55e?style=flat-square" />
     <img src="https://img.shields.io/badge/no%20build%20tools-✓-06b6d4?style=flat-square" />
     <img src="https://img.shields.io/badge/CSP%20safe-✓-22c55e?style=flat-square" />
     <img src="https://img.shields.io/badge/no%20eval-✓-22c55e?style=flat-square" />
-    <img src="https://img.shields.io/badge/152%20tests-passing-22c55e?style=flat-square" />
+    <img src="https://img.shields.io/badge/186%20tests-passing-22c55e?style=flat-square" />
     <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" />
 </p>
 
-# Feito para quem constrói, não para quem quer aprender um framework.
+# Sua página HTML, reativa em 60 segundos.
 
-Sua página PHP/HTML está pronta. E agora você precisa que **uma lista atualize sozinha**, que **um contador mude em tempo real**, ou que **um formulário reaja ao que o usuário digita** — tudo isso sem recarregar a página.
-
-Você não quer aprender React. Não quer configurar webpack. Não quer ler documentação de 300 páginas.
-
-## Você só quer que funcione.
-
-Um arquivo. Uma tag `<script>`. Sua página passa a ser reativa. Sem npm. Sem build. Sem opinião sobre a sua stack.
+Sem build. Sem framework pra aprender. Um `<script>`, dois atributos, pronto:
 
 ```html
 <script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@no-reflow/shadow-proxy.min.js"></script>
+
+<div x-data="app">
+    <p>Cliques: <b x-bind="n"></b></p>
+    <button x-on:click="n++">+1</button>
+</div>
+
+<script>
+    shadowProxy.initProxy();
+    shadowProxy.template.app.n = 0;
+</script>
 ```
 
-> ✅ Se você já sabe fazer uma página em HTML, você já sabe usar shadow-proxy.js. **15 minutos e você está em produção.**
+Funcionou? É só isso. O resto desta página é detalhe: diretivas, API, erros.
+
+> ✅ Se você já sabe HTML, já sabe shadow-proxy. **15 minutos e você está em produção.**
+>
+> 🤖 **Vibecoding?** Manda a IA ler [`llms.txt`](./llms.txt) — índice feito pra agentes, com tudo linkado.
 
 ---
 
@@ -122,7 +131,7 @@ PHP, HTML puro, WordPress, Laravel — **o que você já usa hoje**. Sem mudar n
 <script src="./assets/js/shadow-proxy.js"></script>
 ```
 
-Ou via npm se preferir:
+Ou via npm se preferir ([página do pacote](https://www.npmjs.com/package/shadow-proxy)):
 ```bash
 npm install shadow-proxy
 ```
@@ -133,24 +142,14 @@ npm install shadow-proxy
 
 | | shadow-proxy | Alpine.js | Vue.js | React |
 |---|---|---|---|---|
-| Tamanho (gzip) | **~8.7KB** | ~13.5KB | ~34KB | ~45KB |
+| Tamanho (gzip) | **~12.1KB** | ~13.5KB | ~34KB | ~45KB |
 | Curva de aprendizado | **15 min** | 1 hora | 2 dias | 1 semana |
 | Build tools necessário | ❌ | ❌ | ❌ | ✅ |
 | Funciona em PHP puro | ✅ | ✅ | ⚠️ | ❌ |
 | Two-way binding | ✅ | ✅ | ✅ | ❌ |
 | CSP `unsafe-eval` | ❌ Não precisa | ✅ Precisa | ✅ Precisa | ✅ Precisa |
 
-### Mas onde o shadow-proxy se encaixa?
-
-**Alpine.js** te dá diretivas simples, mas reavalia expressões de forma grosseira e depende de `eval`-like sob o capô — rápido de aprender, limitado quando o app cresce.
-
-**Vue e Angular** te dão reatividade de verdade, mas cobram o preço: build step, compilador de template, curva de aprendizado de dias, e uma arquitetura de componentes que você não pediu pra sua página PHP.
-
-shadow-proxy fica na **zona cinzenta entre os dois**: sintaxe declarativa tão simples quanto o Alpine, mas com reatividade granular por propriedade (dependency tracking via `WeakMap`, não reavaliação bruta), watchers profundos, lifecycle hooks e um interpreter de expressões próprio — sem exigir `unsafe-eval` no CSP, sem build, sem virar uma "aplicação Vue" disfarçada.
-
-> **Alpine.js syntax, Vue-level reactivity, zero build step.**
-
-ShadowProxy não impõe componentização, roteamento ou ciclo de vida de aplicação. Ele é um **reactive micro-framework**: reatividade séria, pegada de biblioteca.
+> **Sintaxe nível Alpine, reatividade nível Vue, zero build.** Um reactive micro-framework: reatividade granular por propriedade, sem componentização, roteamento ou build impostos.
 
 ---
 
@@ -210,9 +209,13 @@ ShadowProxy não impõe componentização, roteamento ou ciclo de vida de aplica
 ```bash
 npm install shadow-proxy
 ```
-```ts
-import shadowProxy from 'shadow-proxy.js';
+```html
+<script src="./node_modules/shadow-proxy/shadow-proxy.js"></script>
 ```
+
+📦 [shadow-proxy no npm](https://www.npmjs.com/package/shadow-proxy)
+
+> ℹ️ A lib é um script clássico (global `shadowProxy`), não um módulo ESM/CJS — carregue sempre via `<script>`, mesmo quando instalada por npm.
 
 ---
 
@@ -225,35 +228,50 @@ import shadowProxy from 'shadow-proxy.js';
 | `x-if="expr"` | Mostra/oculta com base em uma condição |
 | `x-for="item in lista"` | Loop que se atualiza quando a lista muda |
 | `x-for="item, k in lista"` | Loop com índice |
+| `x-for="item in lista as k"` | Loop com índice (sintaxe alternativa) |
 | `x-key="item.id"` | Otimiza o loop reutilizando nós DOM |
+| `x-static` | Filho de `x-for` fora do template (ex: `<option value="">` fixo) |
 | `x-model="caminho"` | Two-way binding com inputs |
 | `x-on:click="expr"` | Event listener declarativo (qualquer evento) |
 | `x-ref="nome"` | Referência ao elemento via `$ref.nome` |
+| `x-cloak` | Escondido até o 1º render (anti-flicker) |
 
 ---
 
 ## API JavaScript
 
 ```javascript
-shadowProxy.initProxy();          // inicializa — chame após o DOM carregar
+shadowProxy.initProxy();          // inicializa — chame após o DOM carregar (dados escritos antes são adotados)
                                    // já ativa x-model automaticamente, sem chamada extra
 
 shadowProxy.template.key.prop = valor;   // atualiza e re-renderiza sozinho
 shadowProxy.template.key.lista.push({}); // push/splice/sort — tudo reativo
+shadowProxy.template.contador = 5;       // top-level aceita primitivos (com watchers, sem render)
 
 shadowProxy.destroy('key');       // limpa um componente (útil com fetch)
 shadowProxy.destroy();            // limpa tudo (troca de página em SPA)
 
+shadowProxy.refreshTemplates();   // re-lê templates x-for após trocar innerHTML manualmente
+shadowProxy.refreshTemplates(el); // mesma coisa, limitada à subárvore de el
+
 shadowProxy.on('key.prop', (novo, velho) => {}); // observa qualquer mudança
+
+shadowProxy.bindEvents(el); // re-registra x-on após injetar HTML dinâmico
+
+shadowProxy.version; // '2.9.0' — string de versão da instância carregada
 
 shadowProxy.onError = function(err) { console.error(err); }; // captura erros
 ```
+
+> ℹ️ `x-on` só escreve em props que já existem no store — alvo desconhecido vira erro `x-on-unsafe` via `onError`, sem criação implícita. Carregar o `<script>` duas vezes reutiliza a mesma instância, sem resetar o store.
 
 > ℹ️ `shadowProxy.initModels()` continua disponível e só precisa ser chamado manualmente para **reprocessar** `x-model` após injetar novo HTML dinâmico no DOM (ex: fetch trocando parte da página). No boot inicial, `initProxy()` já cuida disso sozinho.
 
 ---
 
-## Magic Variables (dentro de `x-on`)
+## Magic Variables
+
+Disponíveis em qualquer expressão dentro do escopo (`x-bind`, `x-if`, `x-on`); as de loop, só dentro de `x-for`; `event`, só em `x-on`.
 
 | Variável | O que é |
 |---|---|
@@ -261,9 +279,9 @@ shadowProxy.onError = function(err) { console.error(err); }; // captura erros
 | `$this.data` | Objeto de dados do item atual |
 | `$ref.nome` | Elemento marcado com `x-ref` |
 | `$emit('evento', dados)` | Dispara um CustomEvent no `$root` |
-| `$i` / `$index` | Índice do item no loop |
+| `$i` / `$index` / `item.$i` | Índice do item no loop |
 | `$this.index` | Índice do item atual |
-| `$this.dom` | Elemento DOM do item atual |
+| `$this.dom` | Elemento DOM do item atual (só novo/movido; `null` se reutilizado) |
 | `$this.parent` | `$this` do loop pai |
 | `event` | Evento DOM nativo |
 
@@ -355,7 +373,9 @@ shadowProxy.template.lista.remover = function(idx) {
 
 ## Browser support
 
-Chrome 49+, Firefox 44+, Safari 10+, Opera 36+. Sem polyfills. Sem transpilação.
+Chrome 64+, Firefox 78+, Safari 11.1+, Edge 79+, Opera 51+ (mínimo ditado pelos escapes Unicode `\p{L}` do tokenizer). Sem polyfills. Sem transpilação. CI roda a suíte em Chromium (gate) + Firefox e WebKit (Playwright) a cada push.
+
+> ℹ️ Em browsers sem `structuredClone` (anteriores a Chrome 98 / Firefox 94 / Safari 15.4), o `oldVal` entregue aos watchers de objetos aninhados é uma cópia rasa.
 
 ---
 
@@ -391,12 +411,12 @@ Update pontual toca **exatamente 1 nó DOM**, independente do tamanho da lista.
 
 ---
 
-## 🧪 152 testes, todos passando
+## 🧪 186 testes, todos passando
 
-Reatividade, segurança, edge cases, race conditions, memory leaks — rodando em Chromium real via Playwright, sem mocks de DOM.
+Reatividade, segurança, edge cases, race conditions, memory leaks — rodando em Chromium real, sem mocks de DOM.
 
 ```
-📊 RESULTADO: 152/152 passaram | 0 falharam
+📊 RESULTADO: 186/186 passaram | 0 falharam
 ```
 
 ---
@@ -448,12 +468,21 @@ shadowProxy.template.produto.nome = 'x'
 | `x-on-unsafe` | Expressão bloqueada em `x-on` |
 | `x-bind-eval` | Falha em `x-bind` |
 | `x-if-eval` | Falha em `x-if` |
-| `render-error` | Loop de reatividade detectado |
+| `render-error` | Loop de reatividade detectado (trava em ~101 ciclos; DOM pode ficar 1 passo atrás até o próximo update) |
 | `model-path` | Caminho inválido em `x-model` |
 | `lifecycle-error` | Exceção em hook de lifecycle |
 | `watcher-error` | Exceção em `shadowProxy.on()` |
 | `proxy-target` | Elemento `[x-data]` não encontrado |
 | `security-blocked` | Acesso a propriedade bloqueada em runtime |
+
+---
+
+## Documentação
+
+- [llms.txt](./llms.txt) — 🤖 índice feito para IAs e agentes de código (comece aqui se você não é humano).
+- [GRAMMAR.md](./GRAMMAR.md) — contrato congelado da linguagem de expressões (sintaxe, precedência, bloqueios, magic variables, erros).
+- [RELEASING.md](./RELEASING.md) — disciplina de versão (semver, CHANGELOG, checklist de release).
+- [CHANGELOG.md](./CHANGELOG.md) — histórico de versões.
 
 ---
 

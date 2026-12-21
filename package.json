@@ -1,9 +1,13 @@
 {
   "name": "shadow-proxy",
-  "version": "2.7.4",
+  "version": "2.9.0",
   "description": "Reactive DOM binding via Recursive Proxy — zero dependencies, CSP-safe, no eval/new Function",
   "main": "shadow-proxy.js",
   "types": "shadow-proxy.d.ts",
+  "scripts": {
+    "test": "node test/run-headless.js",
+    "test:matrix": "node test/run-matrix.js"
+  },
   "files": [
     "shadow-proxy.js",
     "shadow-proxy.d.ts",
@@ -37,5 +41,8 @@
   },
   "engines": {
     "node": ">=14"
+  },
+  "devDependencies": {
+    "playwright": "^1.66.1"
   }
 }
