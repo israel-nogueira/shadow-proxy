@@ -1,5 +1,5 @@
 /*!
- * shadow-proxy v2.9.1
+ * shadow-proxy v2.10.0
  * Reactive DOM binding via Recursive Proxy
  * https://github.com/israel-nogueira/shadow-proxy
  *
@@ -9,6 +9,7 @@
  *   x-for="item in lista as k"               → alternative syntax for named index
  *   x-key="item.id"                          → optional unique key for x-for
  *   x-static                                 → (filho de x-for) elemento fixo, fora do template (ex: <option value="">)
+ *   x-tpl="id"                               → partial: clona <template id> com o scope atual (herda loop)
  *   x-bind="item.titulo"                     → reactive text / interpolation with {var}
  *   x-if="item.ativo"                        → reactive conditional
  *   x-on:event="expr"                        → event listener with loop scope
@@ -69,6 +70,7 @@ var shadowProxy = (function () {
         X_ON_UNSAFE: 'x-on-unsafe',
         X_BIND_EVAL: 'x-bind-eval',
         X_IF_EVAL: 'x-if-eval',
+        X_TPL_MISSING: 'x-tpl-missing',
         RENDER_ERROR: 'render-error',
         MODEL_PATH: 'model-path',
         WATCHER_ERROR: 'watcher-error',
@@ -1433,7 +1435,7 @@ var shadowProxy = (function () {
         effect.run();
     }
 
-    const _SKIP_ATTRS = /^(x-bind|x-if|x-for|x-model|x-on:|x-ref|x-key|x-static|x-cloak|x-data)/;
+    const _SKIP_ATTRS = /^(x-bind|x-if|x-for|x-tpl|x-model|x-on:|x-ref|x-key|x-static|x-cloak|x-data)/;
 
     function _renderNodeRaw(node, scope, componentKey) {
         if (node.nodeType === Node.TEXT_NODE) return;
@@ -1444,6 +1446,7 @@ var shadowProxy = (function () {
         const xFor = node.getAttribute && node.getAttribute('x-for');
         const xIf = node.getAttribute && node.getAttribute('x-if');
         const xBind = node.getAttribute && node.getAttribute('x-bind');
+        const xTpl = node.getAttribute && node.getAttribute('x-tpl');
 
         if (xIf != null) {
             const show = _isTruthy(xIf, scope, ck);
@@ -1532,6 +1535,11 @@ var shadowProxy = (function () {
             return;
         }
 
+        if (xTpl != null) {
+            _renderTpl(node, scope, xTpl);
+            return;
+        }
+
         // Snapshot: node.children é uma coleção viva e o render pode inserir/remover filhos.
         for (let child of Array.from(node.children)) {
             // x-data / proxy-target aninhado é renderizado pelo próprio componente
@@ -1539,7 +1547,8 @@ var shadowProxy = (function () {
 
             const hasDirective = child.hasAttribute('x-bind') ||
                 child.hasAttribute('x-if') ||
-                child.hasAttribute('x-for');
+                child.hasAttribute('x-for') ||
+                child.hasAttribute('x-tpl');
 
             if (hasDirective) {
                 let rootKey = ck;
@@ -1833,6 +1842,112 @@ var shadowProxy = (function () {
                 }
             });
         });
+    }
+
+    // ─── x-tpl ──────────────────────────────────────────────────────────────
+    // <div x-tpl="id"> clona o conteúdo de <template id="id"> para dentro do
+    // host e renderiza com o scope atual — dentro de x-for, herda alias do
+    // item, índice e $this. Texto cru com {expr} interpola (estilo Mustache);
+    // diretivas no conteúdo (x-bind/x-if/x-for/x-on/x-model/x-tpl) funcionam.
+    // O HTML do template é copiado no 1º render (como o cache do x-for).
+
+    const _tplTextOrig = new WeakMap();   // Text -> template original (pré-interpolação)
+    const _tplStack = [];                 // pilha de ids durante o render (guarda contra ciclo)
+
+    function _clearTpl(host) {
+        Array.from(host.children).forEach(function (c) { _destroyNode(c); c.remove(); });
+        if (host.firstChild) host.textContent = '';
+        _sDelete(host, 'tplId');
+    }
+
+    function _interpolateTplText(host, scope, ck) {
+        const walker = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+        let t;
+        const nodes = [];
+        while ((t = walker.nextNode())) nodes.push(t);
+        nodes.forEach(function (text) {
+            // Subárvore com render próprio: cuidada pelo seu próprio effect
+            let a = text.parentElement;
+            let skip = false;
+            while (a && a !== host) {
+                const tag = a.tagName;
+                if (tag === 'SCRIPT' || tag === 'STYLE' ||
+                    a.hasAttribute('x-tpl') || a.hasAttribute('x-data') || a.hasAttribute('proxy-target')) {
+                    skip = true;
+                    break;
+                }
+                a = a.parentElement;
+            }
+            if (skip) return;
+            if (text.nodeValue.indexOf('{') === -1 && !_tplTextOrig.has(text)) return;
+            let orig = _tplTextOrig.get(text);
+            if (orig === undefined) { orig = text.nodeValue; _tplTextOrig.set(text, orig); }
+            if (orig.indexOf('{') === -1) return;
+            const val = _interpolate(orig, scope, ck);
+            if (text.nodeValue !== val) text.nodeValue = val;
+        });
+    }
+
+    function _renderTpl(host, scope, rawId) {
+        const id = String(rawId == null ? '' : rawId).trim().replace(/^#/, '');
+        const pe = _sGet(host, 'effect');
+        const ck = (pe && pe.key) || null;
+
+        if (!id) {
+            _reportError(ERROR_TYPES.X_TPL_MISSING, 'x-tpl sem id', { element: _elementId(host), component: ck });
+            return;
+        }
+        if (_tplStack.indexOf(id) !== -1) {
+            _reportError(ERROR_TYPES.X_TPL_MISSING, 'Ciclo de x-tpl detectado: ' + _tplStack.concat(id).join(' -> '), {
+                element: _elementId(host),
+                component: ck,
+            });
+            return;
+        }
+        const tpl = document.getElementById(id);
+        if (!tpl || tpl.tagName !== 'TEMPLATE') {
+            // Sem leitura do store: assina a sentinela p/ re-render por apply
+            // (template tardio renderiza quando aparece), como no x-for inválido.
+            _forErrDep(ck);
+            _reportError(ERROR_TYPES.X_TPL_MISSING, 'Template não encontrado: #' + id, {
+                element: _elementId(host),
+                component: ck,
+            });
+            return;
+        }
+
+        const first = _sGet(host, 'tplId') !== id;
+        if (first) {
+            _clearTpl(host);
+            host.innerHTML = tpl.innerHTML;
+            _sSet(host, 'tplId', id);
+            _cacheTemplates(host);
+        }
+
+        _tplStack.push(id);
+        try {
+            Array.from(host.children).forEach(function (child) {
+                // x-data / proxy-target aninhado é renderizado pelo próprio componente
+                if (child.hasAttribute('x-data') || child.hasAttribute('proxy-target')) return;
+                const hasDirective = child.hasAttribute('x-bind') ||
+                    child.hasAttribute('x-if') ||
+                    child.hasAttribute('x-for') ||
+                    child.hasAttribute('x-tpl');
+                if (hasDirective) _renderTracked(child, scope, ck);
+                else _renderNodeRaw(child, scope, ck);
+            });
+
+            _interpolateTplText(host, scope, ck);
+
+            // Binds do conteúdo estático (x-for interno cuida dos próprios itens;
+            // o que já está bindado é pulado ou tem o scope atualizado).
+            if (first) {
+                _bindEvents(host, scope, ck);
+                _initModels(host);
+            }
+        } finally {
+            _tplStack.pop();
+        }
     }
 
 
@@ -2183,7 +2298,7 @@ var shadowProxy = (function () {
     return {
 
         name: 'shadow-proxy',
-        version: '2.9.1',
+        version: '2.10.0',
 
         /** Proxy raiz dos stores: shadowProxy.template.<key>.<prop> = valor */
         template: {},

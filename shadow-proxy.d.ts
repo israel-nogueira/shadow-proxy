@@ -10,6 +10,7 @@ export type ShadowProxyErrorType =
   | 'x-on-unsafe'
   | 'x-bind-eval'
   | 'x-if-eval'
+  | 'x-tpl-missing'
   | 'render-error'
   | 'model-path'
   | 'watcher-error'

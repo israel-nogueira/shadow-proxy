@@ -3,13 +3,13 @@
 </p>
 
 <p align="center">
-    <img src="https://img.shields.io/badge/version-2.9.1-7c3aed?style=flat-square" />
+    <img src="https://img.shields.io/badge/version-2.10.0-7c3aed?style=flat-square" />
     <a href="https://www.npmjs.com/package/shadow-proxy"><img src="https://img.shields.io/npm/v/shadow-proxy?style=flat-square" /></a>
     <img src="https://img.shields.io/badge/zero%20dependencies-✓-22c55e?style=flat-square" />
     <img src="https://img.shields.io/badge/no%20build%20tools-✓-06b6d4?style=flat-square" />
     <img src="https://img.shields.io/badge/CSP%20safe-✓-22c55e?style=flat-square" />
     <img src="https://img.shields.io/badge/no%20eval-✓-22c55e?style=flat-square" />
-    <img src="https://img.shields.io/badge/186%20tests-passing-22c55e?style=flat-square" />
+    <img src="https://img.shields.io/badge/191%20tests-passing-22c55e?style=flat-square" />
     <img src="https://img.shields.io/badge/license-MIT-f59e0b?style=flat-square" />
 </p>
 
@@ -18,7 +18,7 @@
 Sem build. Sem framework pra aprender. Um `<script>`, dois atributos, pronto:
 
 ```html
-<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@v2.9.1/shadow-proxy.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@v2.10.0/shadow-proxy.min.js"></script>
 
 <div x-data="app">
     <p>Cliques: <b x-bind="n"></b></p>
@@ -122,6 +122,29 @@ O input atualiza o shadowProxy. O shadowProxy atualiza o DOM. Funciona nos dois 
 
 ---
 
+## Partials com x-tpl
+
+```html
+<template id="aviso-preco">
+    O valor de R$ {preco} está muito caro, não acha?<br>
+</template>
+
+<div x-data="produto">
+    <h1 x-bind="nome"></h1>
+    <div x-tpl="aviso-preco"></div>
+</div>
+
+<script>
+    shadowProxy.initProxy();
+    shadowProxy.template.produto.nome  = "Coxinha Supreme";
+    shadowProxy.template.produto.preco = 9.90;
+</script>
+```
+
+O conteúdo do `<template>` é clonado para dentro do `x-tpl` e renderizado com o scope atual — dentro de um `x-for`, cada item enxerga seu próprio alias e índice. Texto com `{...}` interpola direto, e diretivas dentro do partial funcionam normalmente.
+
+---
+
 ## Funciona em qualquer projeto
 
 PHP, HTML puro, WordPress, Laravel — **o que você já usa hoje**. Sem mudar nada na sua stack. Sem reescrever o projeto.
@@ -142,7 +165,7 @@ npm install shadow-proxy
 
 | | shadow-proxy | Alpine.js | Vue.js | React |
 |---|---|---|---|---|
-| Tamanho (gzip) | **~12.1KB** | ~13.5KB | ~34KB | ~45KB |
+| Tamanho (gzip) | **~12.7KB** | ~13.5KB | ~34KB | ~45KB |
 | Curva de aprendizado | **15 min** | 1 hora | 2 dias | 1 semana |
 | Build tools necessário | ❌ | ❌ | ❌ | ✅ |
 | Funciona em PHP puro | ✅ | ✅ | ⚠️ | ❌ |
@@ -197,7 +220,7 @@ npm install shadow-proxy
 
 **Via CDN — copie e cole, pronto:**
 ```html
-<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@v2.9.1/shadow-proxy.min.js"></script>
+<script src="https://cdn.jsdelivr.net/gh/israel-nogueira/shadow-proxy@v2.10.0/shadow-proxy.min.js"></script>
 ```
 
 **Via arquivo local:**
@@ -231,6 +254,7 @@ npm install shadow-proxy
 | `x-for="item in lista as k"` | Loop com índice (sintaxe alternativa) |
 | `x-key="item.id"` | Otimiza o loop reutilizando nós DOM |
 | `x-static` | Filho de `x-for` fora do template (ex: `<option value="">` fixo) |
+| `x-tpl="id"` | Clona `<template id="...">` com o scope atual (partial estilo Mustache) |
 | `x-model="caminho"` | Two-way binding com inputs |
 | `x-on:click="expr"` | Event listener declarativo (qualquer evento) |
 | `x-ref="nome"` | Referência ao elemento via `$ref.nome` |
@@ -258,7 +282,7 @@ shadowProxy.on('key.prop', (novo, velho) => {}); // observa qualquer mudança
 
 shadowProxy.bindEvents(el); // re-registra x-on após injetar HTML dinâmico
 
-shadowProxy.version; // '2.9.1' — string de versão da instância carregada
+shadowProxy.version; // '2.10.0' — string de versão da instância carregada
 
 shadowProxy.onError = function(err) { console.error(err); }; // captura erros
 ```
@@ -411,12 +435,12 @@ Update pontual toca **exatamente 1 nó DOM**, independente do tamanho da lista.
 
 ---
 
-## 🧪 186 testes, todos passando
+## 🧪 191 testes, todos passando
 
 Reatividade, segurança, edge cases, race conditions, memory leaks — rodando em Chromium real, sem mocks de DOM.
 
 ```
-📊 RESULTADO: 186/186 passaram | 0 falharam
+📊 RESULTADO: 191/191 passaram | 0 falharam
 ```
 
 ---
@@ -468,6 +492,7 @@ shadowProxy.template.produto.nome = 'x'
 | `x-on-unsafe` | Expressão bloqueada em `x-on` |
 | `x-bind-eval` | Falha em `x-bind` |
 | `x-if-eval` | Falha em `x-if` |
+| `x-tpl-missing` | Template do `x-tpl` ausente, sem id ou com ciclo |
 | `render-error` | Loop de reatividade detectado (trava em ~101 ciclos; DOM pode ficar 1 passo atrás até o próximo update) |
 | `model-path` | Caminho inválido em `x-model` |
 | `lifecycle-error` | Exceção em hook de lifecycle |

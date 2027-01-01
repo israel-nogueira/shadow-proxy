@@ -17,6 +17,7 @@ Implementação de referência: o tokenizador, o parser e o interpretador em
 | `x-if="…"` | expressão | verdade/falsidade JS (`!!valor`) | `false`, erro via `onError` |
 | `x-for="…"` | uma das 3 formas (§9); a lista é expressão | leniente | lista vazia, erro via `onError` |
 | `x-key="…"` | expressão | leniente, `String(valor)` | chave automática (§9) |
+| `x-tpl="…"` | **não é expressão**: é um id de `<template>` (§16) | — | — |
 | `x-on:ev="…"` | expressão (atribuições fazem sentido aqui) | **estrita**: identificador desconhecido ⇒ `ReferenceError` via `onError`, sem criar prop | nada executa |
 | texto e atributos `{…}` | expressão única, sem `}` dentro (§11) | leniente | texto original preservado |
 | `x-model="…"` | **não é expressão**: é um caminho (§10) | — | — |
@@ -233,7 +234,7 @@ novos ou movidos — item reutilizado sem mudança o vê como `null`.
 Falha de expressão nunca quebra o render: `onError` recebe
 `{ type, message, timestamp, ...contexto }` (`console.error` se `onError`
 for `null`). `SecurityError` ⇒ sempre `security-blocked`; o resto usa o tipo
-do contexto: `x-bind-eval`, `x-if-eval`, `x-on-unsafe` (bind recusado ou
+do contexto: `x-bind-eval`, `x-if-eval`, `x-tpl-missing`, `x-on-unsafe` (bind recusado ou
 runtime), `x-for-syntax`, `model-path`. Exceção: `{…}` que não parseia é
 preservado em silêncio (§11), sem erro.
 
@@ -258,3 +259,21 @@ preservado em silêncio (§11), sem erro.
 | `item in lista`, `item, k in lista` | ✅ |
 | `item of lista` | ❌ só `in` |
 | `x-model="a[b].c"` | ❌ colchete não-numérico não é caminho |
+| `x-tpl="card"` dentro de `x-for` | ✅ (herda alias/índice do item) |
+
+## 16. `x-tpl` — partial de `<template>`
+
+`x-tpl="id"` (o `#` inicial é opcional) clona o `innerHTML` de
+`<template id="id">` para dentro do host e renderiza com o scope atual:
+dentro de `x-for`, o conteúdo enxerga o alias do item, o índice (`$i`,
+`$index`, `alias.$i`) e `$this`. O valor é um id literal, não expressão.
+
+- Texto cru com `{…}` dentro do partial interpola (§11) — fora de `x-tpl`,
+  texto cru continua intacto; use `x-bind`.
+- Diretivas no conteúdo (`x-bind`, `x-if`, `x-for`, `x-on`, `x-model`,
+  `x-tpl` aninhado) funcionam com o mesmo scope.
+- O HTML é copiado no 1º render (como o cache do `x-for`); edições
+  posteriores no `<template>` não refletem.
+- `x-tpl` e `x-for` no mesmo nó não combinam: `x-for` vence.
+- Falhas (id vazio, `<template>` ausente, ciclo A→B→A) reportam
+  `x-tpl-missing` via `onError`, sem quebrar irmãos.

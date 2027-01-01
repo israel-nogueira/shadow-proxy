@@ -671,7 +671,7 @@
 
 	<!-- ═══════════════ UI ═══════════════ -->
 	<h1>shadow-proxy<span>.js</span> — Test Suite</h1>
-	<p class="subtitle">v2.9.1 · testes automatizados de reatividade, segurança e edge cases</p>
+	<p class="subtitle">v2.10.0 · testes automatizados de reatividade, segurança e edge cases</p>
 
 	<div class="controls">
 		<button onclick="runAll()">▶ Rodar todos</button>
@@ -3574,6 +3574,112 @@
 						assert(host.querySelector('.o').textContent.trim() === '203', 'DOM pós-recuperação errado');
 						assert(errs.filter((e) => e.type === 'render-error').length === 2, `esperado 2º diagnóstico: ${JSON.stringify(errs)}`);
 					} finally { shadowProxy.onError = prevH; v280Unmount('t_u_loop', host); v280Unmount('t_u_loop2', host2); }
+				}
+			},
+		]);
+
+		group('🧩 x-tpl — partials de template', [
+			{
+				name: 'x-tpl renderiza partial com interpolação de texto e reage a updates',
+				fn: async () => {
+					const tpl = document.createElement('template');
+					tpl.id = 't_xtpl_preco';
+					tpl.innerHTML = 'O valor de R$ {preco} está muito caro, não acha?<br>';
+					document.body.appendChild(tpl);
+					const host = await v280Mount('t_xtpl_a', '<div class="box" x-tpl="t_xtpl_preco"></div>');
+					try {
+						shadowProxy.template.t_xtpl_a.preco = 9.9;
+						await wait(30);
+						const box = host.querySelector('.box');
+						assert(box.textContent.includes('R$ 9.9'), `texto errado: "${box.textContent.trim()}"`);
+						assert(box.querySelector('br'), 'conteúdo do template não foi clonado');
+						shadowProxy.template.t_xtpl_a.preco = 12.5;
+						await wait(30);
+						assert(box.textContent.includes('R$ 12.5'), `não reagiu: "${box.textContent.trim()}"`);
+					} finally { v280Unmount('t_xtpl_a', host); tpl.remove(); }
+				}
+			},
+			{
+				name: 'dentro de x-for herda alias, índice e $i do item',
+				fn: async () => {
+					const tpl = document.createElement('template');
+					tpl.id = 't_xtpl_item';
+					tpl.innerHTML = '<span class="it">{item.nome}#{$i}@{item.$i}</span>';
+					document.body.appendChild(tpl);
+					const host = await v280Mount('t_xtpl_b', '<div x-for="item in itens"><div class="slot" x-tpl="t_xtpl_item"></div></div>');
+					try {
+						shadowProxy.template.t_xtpl_b.itens = [{ nome: 'a' }, { nome: 'b' }];
+						await wait(30);
+						const els = host.querySelectorAll('.it');
+						assert(els.length === 2, `itens: ${els.length}`);
+						assert(els[0].textContent.trim() === 'a#0@0', `item0: "${els[0].textContent.trim()}"`);
+						assert(els[1].textContent.trim() === 'b#1@1', `item1: "${els[1].textContent.trim()}"`);
+						shadowProxy.template.t_xtpl_b.itens[1].nome = 'B2';
+						await wait(30);
+						assert(host.querySelectorAll('.it')[1].textContent.trim() === 'B2#1@1', 'update no item não reagiu');
+					} finally { v280Unmount('t_xtpl_b', host); tpl.remove(); }
+				}
+			},
+			{
+				name: 'diretivas dentro do template funcionam (x-bind, x-if, x-on)',
+				fn: async () => {
+					const tpl = document.createElement('template');
+					tpl.id = 't_xtpl_dir';
+					tpl.innerHTML = '<b class="tit" x-bind="nome"></b><i class="flag" x-if="ativo">on</i><button class="inc" x-on:click="n = n + 1">+</button><span class="cnt" x-bind="n"></span>';
+					document.body.appendChild(tpl);
+					const host = await v280Mount('t_xtpl_c', '<div class="box" x-tpl="t_xtpl_dir"></div>');
+					try {
+						shadowProxy.template.t_xtpl_c.nome = 'Coxinha';
+						shadowProxy.template.t_xtpl_c.ativo = true;
+						shadowProxy.template.t_xtpl_c.n = 0;
+						await wait(30);
+						assert(host.querySelector('.tit').textContent === 'Coxinha', 'x-bind interno falhou');
+						assert(host.querySelector('.flag').style.display !== 'none', 'x-if interno falhou');
+						host.querySelector('.inc').click();
+						await wait(20);
+						assert(host.querySelector('.cnt').textContent === '1', 'x-on interno falhou');
+						shadowProxy.template.t_xtpl_c.ativo = false;
+						await wait(30);
+						assert(host.querySelector('.flag').style.display === 'none', 'x-if não reagiu');
+					} finally { v280Unmount('t_xtpl_c', host); tpl.remove(); }
+				}
+			},
+			{
+				name: 'id inexistente reporta x-tpl-missing sem quebrar irmãos',
+				fn: async () => {
+					const host = await v280Mount('t_xtpl_d', '<div class="box" x-tpl="t_xtpl_nunca_existe"></div><span class="ok" x-bind="v"></span>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						shadowProxy.onError = (e) => errs.push(e);
+						shadowProxy.template.t_xtpl_d.v = 'vivo';
+						await wait(30);
+						assert(host.querySelector('.ok').textContent === 'vivo', 'irmão quebrou');
+						assert(errs.some((e) => e.type === 'x-tpl-missing'), `sem x-tpl-missing: ${JSON.stringify(errs)}`);
+						assert(host.querySelector('.box').children.length === 0, 'host deveria ficar vazio');
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_xtpl_d', host); }
+				}
+			},
+			{
+				name: 'ciclo A→B→A reporta erro em vez de travar',
+				fn: async () => {
+					const a = document.createElement('template');
+					a.id = 't_xtpl_cyc_a';
+					a.innerHTML = '<div class="in-a" x-tpl="t_xtpl_cyc_b"></div>';
+					const b = document.createElement('template');
+					b.id = 't_xtpl_cyc_b';
+					b.innerHTML = '<div class="in-b" x-tpl="t_xtpl_cyc_a"></div>';
+					document.body.appendChild(a);
+					document.body.appendChild(b);
+					const host = await v280Mount('t_xtpl_e', '<div class="box" x-tpl="t_xtpl_cyc_a"></div>');
+					const errs = [];
+					const prevH = shadowProxy.onError;
+					try {
+						shadowProxy.onError = (e) => errs.push(e);
+						shadowProxy.template.t_xtpl_e.kick = 1;
+						await wait(30);
+						assert(errs.some((e) => e.type === 'x-tpl-missing' && /[Cc]iclo/.test(e.message || '')), `sem erro de ciclo: ${JSON.stringify(errs)}`);
+					} finally { shadowProxy.onError = prevH; v280Unmount('t_xtpl_e', host); a.remove(); b.remove(); }
 				}
 			},
 		]);

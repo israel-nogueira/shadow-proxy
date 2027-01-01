@@ -4,6 +4,15 @@ All notable changes to shadow-proxy are documented here.
 
 ---
 
+## [2.10.0]
+
+### ✨ Adicionado
+- **Diretiva `x-tpl="id"`** — partial estilo Mustache: clona o conteúdo de `<template id="id">` para dentro do host e renderiza com o scope atual. Dentro de `x-for`, herda alias do item, índice (`$i`/`$index`/`alias.$i`) e `$this`. Texto cru com `{expr}` interpola; `x-bind`/`x-if`/`x-for`/`x-on`/`x-model`/`x-tpl` aninhado funcionam no conteúdo. HTML copiado no 1º render (como o cache do `x-for`); `x-for` no mesmo nó vence sobre `x-tpl`.
+- **Novo tipo de erro `x-tpl-missing`** — id vazio, `<template>` ausente ou ciclo (A→B→A) reportado via `onError`, sem quebrar irmãos. Template tardio (adicionado ao DOM depois) renderiza no próximo apply.
+
+### 🧪 Testes
+- **191 testes** (eram 186) — 5 novos no grupo `🧩 x-tpl`: render + reatividade de texto, herança de scope no `x-for`, diretivas internas, id inexistente e ciclo.
+
 ## [2.9.1]
 
 ### 🐛 Corrigido
