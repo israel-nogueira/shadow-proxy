@@ -141,7 +141,29 @@ O input atualiza o shadowProxy. O shadowProxy atualiza o DOM. Funciona nos dois 
 </script>
 ```
 
-O conteúdo do `<template>` é clonado para dentro do `x-tpl` e renderizado com o scope atual — dentro de um `x-for`, cada item enxerga seu próprio alias e índice. Texto com `{...}` interpola direto, e diretivas dentro do partial funcionam normalmente.
+O conteúdo do `<template>` é clonado para dentro do `x-tpl` e renderizado com o scope atual. Texto com `{...}` interpola direto, e diretivas dentro do partial funcionam normalmente.
+
+Dentro de um `x-for`, cada partial enxerga o item da sua posição — alias, índice e `$this`:
+
+```html
+<template id="linha-item">
+    <div><strong>{item.nome}</strong> — R$ {item.preco} <em>(posição {$i})</em></div>
+</template>
+
+<div x-data="pedido">
+    <div x-for="item in itens">
+        <div x-tpl="linha-item"></div>
+    </div>
+</div>
+
+<script>
+    shadowProxy.initProxy();
+    shadowProxy.template.pedido.itens = [
+        { nome: "Coxinha", preco: 9.90 },
+        { nome: "Pastel",  preco: 12.50 },
+    ];
+</script>
+```
 
 ---
 
